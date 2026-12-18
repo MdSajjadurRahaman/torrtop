@@ -88,7 +88,9 @@ export class Engine extends EventEmitter {
     this.closed = false
     fs.mkdirSync(home, { recursive: true, mode: 0o700 })
     this.client = new WebTorrent({ downloadLimit: down, uploadLimit: up, maxConns: 60, ...client })
-    this.client.on('error', err => this.emit('fatal', err))
+    // WebTorrent carries on after smaller problems. Windows, for example, can
+    // refuse the UDP port, and then it only uses TCP.
+    this.client.on('error', err => { if (this.client.destroyed) this.emit('fatal', err) })
     this.restore()
     this.timer = setInterval(() => this.tick(), 1000)
   }

@@ -1,6 +1,8 @@
 import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
+import dgram from 'node:dgram'
+import { once } from 'node:events'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -209,6 +211,26 @@ test('reports a problem creating an empty file instead of crashing', async t => 
   fs.writeFileSync(engine.file(e, 'bits'), Buffer.from([0]))
   await engine.choose(e, e.files.map(f => f.path.endsWith('empty')))
   await until(engine, () => e.status === 'error')
+})
+
+test('keeps working when its UDP port is taken', async t => {
+  const socket = dgram.createSocket('udp4').bind(0, '0.0.0.0')
+  await once(socket, 'listening')
+  t.after(() => socket.close())
+  const { make, out } = setup(t, { client: { ...offline, utp: true, torrentPort: socket.address().port } })
+  const engine = make()
+  let fatal = null
+  engine.on('fatal', err => { fatal = err })
+  const e = await engine.add(magnet, { all: true })
+  await until(engine, () => fatal || e.status === 'done')
+  assert.equal(fatal, null)
+  same(out, 'a.bin')
+})
+
+test('a problem that stops WebTorrent is still reported', async t => {
+  const engine = setup(t, { client: { ...offline, torrentPort: seeder.torrentPort } }).make()
+  const [err] = await once(engine, 'fatal')
+  assert.equal(err.code, 'EADDRINUSE')
 })
 
 test('explains bad input', async t => {

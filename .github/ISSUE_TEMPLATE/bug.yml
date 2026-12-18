@@ -1,0 +1,28 @@
+name: Problem
+description: Something does not work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Please leave out magnet links and file names that you want to keep private. Report a security problem [privately](https://github.com/MdSajjadurRahaman/torrent-tui/security/advisories/new) instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what you saw instead. A screenshot helps.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System and terminal
+      placeholder: macOS 15, iTerm2
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: The result of `node --version`, and of `git rev-parse --short HEAD` in the project folder.
+    validations:
+      required: true

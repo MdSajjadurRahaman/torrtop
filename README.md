@@ -1,18 +1,46 @@
 # Torrent
 
-A torrent downloader for the terminal, with a live speed graph, a map of the
-pieces you have, and five colour themes. Runs on macOS, Windows 10 or newer, and
-Linux. Needs Node 22 or newer.
+[![Tests](https://github.com/MdSajjadurRahaman/torrent-tui/actions/workflows/test.yml/badge.svg)](https://github.com/MdSajjadurRahaman/torrent-tui/actions/workflows/test.yml)
 
-## Start
+A torrent downloader for the terminal, with a live speed graph, a map of the pieces you
+have, and five colour themes. It runs on macOS, Linux, and Windows 10 or newer.
+
+![Two downloads with the speed graph, progress bars, piece map and file list](docs/screenshot.png)
+
+<sub>Drawn by the app's own code with example data.</sub>
+
+## Features
+
+- Add magnet links, `.torrent` files and web addresses by pasting or dropping them
+- Choose which files to download, and where to save them
+- Play video and music while it still downloads
+- See why a download is slow, and what to do about it
+- Set speed limits, or switch on slow mode when you need the connection
+- Keep downloading in the background, or on a server without a window
+
+## Install
+
+You need [Node.js](https://nodejs.org) 22 or newer, and Git.
 
 ```bash
-npm install
+git clone https://github.com/MdSajjadurRahaman/torrent-tui.git
+cd torrent-tui
+npm ci
 npm start
 ```
 
-To get a `torrent` command that works from any folder, run `npm link` here once.
-Then:
+To get a `torrent` command that works from any folder, run this once in the project folder:
+
+```bash
+npm link
+```
+
+The command runs the code in this folder, so keep the folder. To update, run `git pull` and
+`npm ci` in it. To remove the command, run `npm uninstall -g torrent-tui`.
+
+On Windows, use Windows Terminal for the best look.
+
+## Use
 
 ```bash
 torrent
@@ -20,24 +48,38 @@ torrent "magnet:?xt=..."
 torrent ~/Downloads/file.torrent --output ~/Movies
 ```
 
-Keep the quotes around magnet links. On Windows, use Windows Terminal for the best
-look. Run `torrent --help` for all options and
-press `?` in the app for all keys. If a download is slow or stands still, press `w` to
-see why and what to do.
+Keep the quotes around magnet links. Without `npm link`, write `npm start --` instead of
+`torrent`. Run `torrent --help` for all options.
 
-Three downloads run at the same time (change it with `--max`). One that gets no data for
-five minutes goes on looking, but lets the next in line start.
+### Keys
 
-Press `l` to change the speed limits while the app runs, or to switch on slow mode when
-you need the connection for something else. They are kept for the next time.
+The bottom line shows the keys that suit the chosen torrent. Press `?` to see them all.
 
-Press `v` to play a video or music, also before it has finished. That needs mpv or VLC;
-without them, the browser plays common formats such as MP4.
+| Key | What it does |
+|---|---|
+| `a` | Add a link, file or web address |
+| `up` / `down` | Move through the list |
+| `/` | Filter the list by name (`esc` shows all again) |
+| `enter` | Show or hide details |
+| `p` or `space` | Pause or resume |
+| `w` | Explain why a download is slow |
+| `v` | Play a video or music |
+| `f` | Choose files, and press `tab` there to change the folder |
+| `s` | Keep sharing after it finishes, on or off |
+| `o` | Show the files in your file manager |
+| `r` | Remove from the list |
+| `u` | Undo that, for 10 seconds |
+| `l` | Change speed limits or slow mode |
+| `t` | Change colours |
+| `q` | Save and quit, or go on in the background |
 
-Press `/` to filter a long list by name, and `esc` to see everything again.
+Playing a file that is not finished needs mpv, VLC or, on macOS, IINA. Without them, the
+browser plays common formats such as MP4.
 
-To close the window and keep downloading, press `q` and then `b`. Run `torrent` again to
-see it. It also works without a window from the start, for example on a server:
+### In the background
+
+To close the window and keep downloading, press `q` and then `b`. Run `torrent` again to see
+the list. It also works without a window from the start:
 
 ```bash
 torrent --background "magnet:?xt=..."
@@ -46,48 +88,42 @@ torrent --stop
 ```
 
 In the background it downloads every file of a torrent, and it stops by itself when
-everything is done. It does not survive a restart of the computer: run `torrent` or
-`torrent --background` again to go on.
+everything is done. After a restart of the computer, run `torrent` or
+`torrent --background` to go on.
 
 ## Good to know
 
-- Files go to `~/Downloads/torrents`. Press `tab` in the file list to save a torrent somewhere else.
-  The list and progress live in `~/.torrent-tui`.
+**Your files**
+
+- Downloads go to `~/Downloads/torrents`. The list and progress are kept in `~/.torrent-tui`.
   (`~` is your user folder, for example `C:\Users\you`.)
-- After removing a torrent, `u` brings it back for 10 seconds. Files are only deleted after
-  that, or when you quit.
-- Downloads stop while the app is closed, unless you chose the background. Progress is saved when you quit, and the next start
-  carries on from there.
-- When a download finishes, the bell rings and the window title says so until you press a key.
-  iTerm2, Ghostty, WezTerm and kitty also show a notification.
-- It uploads while downloading and stops when finished. Press `s` to keep sharing.
+- Progress is saved when you quit, and the next start carries on from there.
+- When you remove a torrent and its files, the files are deleted after the 10 seconds for
+  undo, or when you quit.
+
+**Downloads**
+
+- Three run at the same time. Change that with `--max`.
+- One that gets no data for five minutes goes on looking, but lets the next in line start.
+- When one finishes, the bell rings and the window title says so. iTerm2, Ghostty, WezTerm
+  and kitty also show a notification.
+
+**Privacy and safety**
+
 - Other people in a torrent can see your IP address.
-- It may ask your router to open a port (UPnP) so more peers can connect.
+- It uploads while downloading, and stops when finished unless you press `s`.
+- It may ask your router to open a port (UPnP), so more people can connect.
+- Trackers and web addresses inside a torrent cannot point at devices on your own network.
 - On macOS and Windows, finished files are marked as downloaded, so the system checks apps
   before they first open. That is not a virus scan: only open files you trust.
-- Trackers and web addresses inside a torrent cannot point at devices on your
-  own network.
 
-## Code
+Only download and share what you have the right to.
 
-- `src/engine.js`: the torrent list, queue, saving and resuming (uses WebTorrent)
-- `src/view.js`: draws the screen; `src/theme.js` has the colours
-- `src/app.js`: keys and the draw loop
-- `src/cli.js`: command line options
-- `src/background.js`: downloading without a window; `src/lock.js` and `src/inbox.js` keep
-  two copies from using the list at once and pass links between them
-- `src/media.js`: lets a player read a file that is not finished; `src/player.js` finds one
-- `src/network.js`: keeps torrents away from this computer and the local network
-- `src/quarantine.js`: marks finished files as downloaded for macOS and Windows
-- `src/system.js`: the other differences between macOS, Windows and Linux
-- `stubs/cross-fetch-ponyfill`: sends WebTorrent's web requests through that check
-- `stubs/webrtc-polyfill`: switches off browser peers, which need a native binary
-- `stubs/ip`: stands in for a package that only the unused tracker server needs
+## Contributing
 
-Run the tests with `npm test`. They use only this computer, not the internet. The
-test that runs the app in a real terminal is skipped unless `node-pty` is installed.
-GitHub runs everything on macOS, Windows and Linux.
+Bug reports, ideas and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) explains
+the setup, the tests, where things are in the code, and how a change gets in.
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE). Built on [WebTorrent](https://github.com/webtorrent/webtorrent).

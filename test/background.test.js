@@ -163,6 +163,8 @@ test('a magnet link from the window is downloaded when its details arrive in the
 test('says so when a torrent is already in the list', async t => {
   const { run, lock, home, entries } = setup(t)
   await run('--background', dead('a'))
+  // The command returns when the copy has started, just before it saves the link.
+  await until(() => fs.existsSync(path.join(home, 'state.json')) && entries().length, 'the link')
   let { code, text } = await run('--background', dead('a'))
   assert.equal(code, 0, text)
   assert.match(text, /Already in your list: a-quartz \(Finding torrent details\)/)

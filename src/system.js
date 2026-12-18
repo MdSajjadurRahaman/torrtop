@@ -54,10 +54,15 @@ export function safePath (p, isWindows = windows) {
   }).join('\\')
 }
 
-/** Replaces a file in one step, so a crash cannot leave half of it. */
+/** Replaces a file in one step, so a crash or power cut cannot leave half of it. */
 export function writeAtomic (file, data) {
   const tmp = `${file}.tmp`
-  fs.writeFileSync(tmp, data, { mode: 0o600 })
+  const fd = fs.openSync(tmp, 'w', 0o600)
+  try {
+    fs.writeFileSync(fd, data)
+    // Without this, a power cut can leave the new name on an empty file.
+    fs.fsyncSync(fd)
+  } finally { fs.closeSync(fd) }
   for (let tries = 0; ; tries++) {
     try { return fs.renameSync(tmp, file) } catch (err) {
       // Virus scanners on Windows hold new files open for a moment.

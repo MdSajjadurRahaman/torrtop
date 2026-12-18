@@ -77,19 +77,30 @@ function runningCopy () {
 if (runningCopy()) {
   if (!positionals.length) fail('Already running in another window.')
   const items = positionals.map(p => fs.existsSync(p) ? path.resolve(p) : p)
+  // These go along with the links. Folders are relative to where this command runs.
+  const message = {
+    items,
+    all: !!opts.all,
+    dir: opts.output ? path.resolve(expandHome(opts.output)) : undefined,
+    share: opts.share ? true : undefined
+  }
   const name = path.join(inbox, `${Date.now()}-${process.pid}`)
-  fs.writeFileSync(`${name}.tmp`, items.join('\n'))
+  fs.writeFileSync(`${name}.tmp`, JSON.stringify(message))
   fs.renameSync(`${name}.tmp`, `${name}.txt`)
   console.log('Sent to the copy that is already running.')
+  const ignored = ['max', 'down', 'up'].filter(k => opts[k] !== undefined).map(k => `--${k}`)
+  if (ignored.length) console.log(`Not applied: ${ignored.join(', ')}. Those are set when the app starts.`)
   process.exit(0)
 }
 if (!process.stdin.isTTY || !process.stdout.isTTY) fail('This needs to run in a terminal window.')
+// A lock that nobody holds was left by a crash, a kill or a power cut.
+const unclean = fs.existsSync(lock)
 fs.writeFileSync(lock, String(process.pid))
 process.on('exit', () => fs.rmSync(lock, { force: true }))
 
 const [{ Engine }, { App }] = await Promise.all([import('./engine.js'), import('./app.js')])
 const engine = new Engine({
-  home, dir: opts.output ? expandHome(opts.output) : path.join(os.homedir(), 'Downloads', 'torrents'), max, share: !!opts.share, down, up,
+  home, dir: opts.output ? expandHome(opts.output) : path.join(os.homedir(), 'Downloads', 'torrents'), max, share: !!opts.share, down, up, unclean,
   // For testing: only talk to peers named in the link, never to the internet.
   client: process.env.TORRENT_OFFLINE
     ? { dht: false, tracker: false, lsd: false, utPex: false, natUpnp: false, natPmp: false }
@@ -112,7 +123,7 @@ const crash = err => {
 process.on('uncaughtException', crash)
 process.on('unhandledRejection', crash)
 engine.on('fatal', crash)
-for (const signal of ['SIGTERM', 'SIGHUP']) process.on(signal, () => app.quit())
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => app.quit())
 
 app.start()
 engine.start()

@@ -78,7 +78,7 @@ async function load (text) {
  * done, seeding, error.
  */
 export class Engine extends EventEmitter {
-  constructor ({ home, dir, max = 3, share = false, down = -1, up = -1, client = {} }) {
+  constructor ({ home, dir, max = 3, share = false, down = -1, up = -1, unclean = false, client = {} }) {
     super()
     this.home = home
     this.dir = path.resolve(dir)
@@ -91,7 +91,7 @@ export class Engine extends EventEmitter {
     // WebTorrent carries on after smaller problems. Windows, for example, can
     // refuse the UDP port, and then it only uses TCP.
     this.client.on('error', err => { if (this.client.destroyed) this.emit('fatal', err) })
-    this.restore()
+    this.restore(unclean)
     this.timer = setInterval(() => this.tick(), 1000)
   }
 
@@ -99,16 +99,23 @@ export class Engine extends EventEmitter {
 
   // ---- saved state ----
 
-  restore () {
+  restore (unclean = false) {
     let saved
-    try { saved = JSON.parse(fs.readFileSync(path.join(this.home, 'state.json'), 'utf8')) } catch (err) {
+    try {
+      saved = JSON.parse(fs.readFileSync(path.join(this.home, 'state.json'), 'utf8'))
+      if (!Array.isArray(saved?.entries)) throw new Error('The saved list has no entries')
+    } catch (err) {
       if (err.code === 'ENOENT') return
       // Keep the unreadable list so nothing is lost, and start a new one.
       fs.renameSync(path.join(this.home, 'state.json'), path.join(this.home, `state.broken-${Date.now()}.json`))
       return
     }
     for (const s of saved.entries) {
+      if (!validSaved(s)) continue
       const entry = this.makeEntry(s)
+      // The app did not close properly last time, so the saved progress may
+      // name pieces that never reached the disk. Read the files again instead.
+      if (unclean && entry.status !== 'done') entry.recheck = true
       if (entry.files.length && !fs.existsSync(this.file(entry, 'torrent'))) {
         if (!entry.magnet) continue
         entry.files = []
@@ -133,6 +140,7 @@ export class Engine extends EventEmitter {
       got: s.got ?? 0,
       addedAt: s.addedAt ?? Date.now(),
       error: s.error ?? null,
+      recheck: s.recheck ?? false,
       torrent: null,
       peers: [],
       history: [],
@@ -144,7 +152,7 @@ export class Engine extends EventEmitter {
   save () {
     if (this.sealed) return
     const keep = ['hash', 'magnet', 'name', 'dir', 'files', 'status', 'autoAll', 'confirmed',
-      'share', 'uploaded', 'size', 'got', 'addedAt', 'error']
+      'share', 'uploaded', 'size', 'got', 'addedAt', 'error', 'recheck']
     const entries = this.entries.map(e => Object.fromEntries(keep.map(k => [k, e[k]])))
     writeAtomic(path.join(this.home, 'state.json'), JSON.stringify({ version: 1, entries }, null, 1))
   }
@@ -168,7 +176,7 @@ export class Engine extends EventEmitter {
     this.pump()
   }
 
-  async add (text, { all = false } = {}) {
+  async add (text, { all = false, dir, share } = {}) {
     const { parsed, magnet } = await load(text)
     if (this.closed) return null
     const existing = this.entries.find(e => e.hash === parsed.infoHash)
@@ -178,6 +186,8 @@ export class Engine extends EventEmitter {
       magnet,
       name: parsed.name || `Torrent ${parsed.infoHash.slice(0, 8)}`,
       autoAll: all,
+      dir: dir ? path.resolve(dir) : undefined,
+      share,
       status: 'metadata'
     })
     if (parsed.files) this.gotMetadata(entry, parsed)
@@ -207,16 +217,20 @@ export class Engine extends EventEmitter {
         .map(w => `${w.remoteAddress.includes(':') ? `[${w.remoteAddress}]` : w.remoteAddress}:${w.remotePort}`)
       const parsed = { ...pickParsed(t) }
       entry.torrent = null
+      entry.arriving = true
       t.destroy(() => {
+        entry.arriving = false
         if (this.closed || !this.entries.includes(entry)) return
-        try { this.gotMetadata(entry, parsed) } catch (err) { return this.fail(entry, err) }
+        // Paused while the connections were closing: keep what was found, and stay paused.
+        const hold = entry.status === 'paused'
+        try { this.gotMetadata(entry, parsed, { hold }) } catch (err) { return this.fail(entry, err) }
         this.save()
         this.pump()
       })
     })
   }
 
-  gotMetadata (entry, parsed) {
+  gotMetadata (entry, parsed, { hold = false } = {}) {
     // Check the paths as they will really be saved: "a/?" becomes the folder "a".
     const saved = this.diskPaths({ dir: entry.dir, files: parsed.files })
     saved.forEach((full, i) => {
@@ -233,8 +247,10 @@ export class Engine extends EventEmitter {
       return { path: f.path, length: f.length, selected: !padding, padding, done: false }
     })
     this.measure(entry)
-    if (entry.autoAll || entry.confirmed) {
-      entry.confirmed = true
+    if (entry.autoAll) entry.confirmed = true
+    if (hold) {
+      entry.status = 'paused'
+    } else if (entry.confirmed) {
       entry.status = 'queued'
     } else {
       entry.status = 'choosing'
@@ -272,7 +288,8 @@ export class Engine extends EventEmitter {
   resume (entry) {
     if (!['paused', 'error'].includes(entry.status)) return
     entry.error = null
-    if (!entry.files.length) this.fetchMetadata(entry)
+    if (entry.arriving) entry.status = 'metadata' // the details are on their way
+    else if (!entry.files.length) this.fetchMetadata(entry)
     else if (!entry.confirmed) { entry.status = 'choosing'; this.emit('choose', entry) } else entry.status = 'queued'
     this.save()
     this.pump()
@@ -354,13 +371,15 @@ export class Engine extends EventEmitter {
     entry.status = sharing ? 'seeding' : 'checking'
     let bitfield
     let meta
+    let started
     try {
       meta = new Uint8Array(fs.readFileSync(this.file(entry, 'torrent')))
-      if (fs.existsSync(this.file(entry, 'bits'))) bitfield = new Uint8Array(fs.readFileSync(this.file(entry, 'bits')))
+      started = fs.existsSync(this.file(entry, 'bits'))
+      if (started && !entry.recheck) bitfield = new Uint8Array(fs.readFileSync(this.file(entry, 'bits')))
       fs.mkdirSync(entry.dir, { recursive: true })
     } catch (err) { return this.fail(entry, err) }
 
-    const occupied = !bitfield && this.nameTaken(entry)
+    const occupied = !started && this.nameTaken(entry)
 
     const t = this.client.add(meta, { path: entry.dir, store: Store, deselect: true, bitfield, strategy: 'rarest' })
     entry.torrent = t
@@ -386,6 +405,7 @@ export class Engine extends EventEmitter {
         return
       }
       entry.dirty = true
+      entry.recheck = false // every piece has just been read and checked
       t.files.forEach((f, i) => { if (entry.files[i].selected) f.select() })
       for (const peer of entry.peers) t.addPeer(peer)
       entry.peers = []
@@ -524,6 +544,10 @@ function hasFile (t, f) {
   if (!f.length) return true
   for (let i = f._startPiece; i <= f._endPiece; i++) if (!t.bitfield.get(i)) return false
   return true
+}
+
+function validSaved (s) {
+  return typeof s?.hash === 'string' && typeof s.name === 'string' && (s.files === undefined || Array.isArray(s.files))
 }
 
 function pickParsed (t) {

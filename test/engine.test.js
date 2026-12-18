@@ -9,6 +9,7 @@ import path from 'node:path'
 import WebTorrent from 'webtorrent'
 import { toTorrentFile } from 'parse-torrent'
 import { Engine, normalizeInput } from '../src/engine.js'
+import { App } from '../src/app.js'
 
 // Everything here stays on this machine: no DHT, trackers or router mapping.
 const offline = { dht: false, tracker: false, lsd: false, utPex: false, natUpnp: false, natPmp: false, utp: false }
@@ -262,4 +263,94 @@ test('explains bad input', async t => {
   assert.equal(normalizeInput("'/tmp/a b.torrent' "), '/tmp/a b.torrent')
   if (process.platform === 'win32') assert.equal(normalizeInput('"C:\\a b\\c.torrent"'), 'C:\\a b\\c.torrent')
   else assert.equal(normalizeInput('/tmp/a\\ b\\(1\\).torrent'), '/tmp/a b(1).torrent')
+})
+
+test('reads the files again after the app did not close properly', async t => {
+  const { make, out } = setup(t)
+  const first = make()
+  const e = await first.add(magnet, { all: true, share: true })
+  await until(first, () => e.status === 'seeding')
+  await first.close()
+  // The saved progress still says complete, but part of a file never reached the disk.
+  const a = path.join(out, 'demo', 'a.bin')
+  const damaged = Buffer.from(data['a.bin'])
+  damaged.fill(0, 1_000_000, 1_100_000)
+  fs.writeFileSync(a, damaged)
+
+  const second = make({ unclean: true })
+  const r = second.entries[0]
+  assert.equal(r.recheck, true)
+  r.peers = [peer]
+  second.start()
+  await until(second, () => r.status === 'downloading')
+  await until(second, () => r.status === 'seeding')
+  assert.equal(r.recheck, false)
+  assert.equal(r.dir, out, 'its own files are not mistaken for somebody else\'s')
+  same(out, 'a.bin')
+})
+
+test('a saved list of the wrong shape is set aside, and odd entries are skipped', async t => {
+  const { make } = setup(t)
+  const home = path.join(path.dirname(make().dir), 'home')
+  const state = path.join(home, 'state.json')
+  for (const text of ['{}', 'null', '{"entries":5}']) {
+    fs.rmSync(home, { recursive: true, force: true })
+    fs.mkdirSync(home, { recursive: true })
+    fs.writeFileSync(state, text)
+    assert.equal(make().entries.length, 0)
+    assert.ok(fs.readdirSync(home).some(f => f.startsWith('state.broken-')), text)
+  }
+  fs.writeFileSync(state, JSON.stringify({ entries: [null, { hash: 5 }, { hash: 'ab'.repeat(20), name: 'kept', magnet: 'magnet:?xt=urn:btih:' + 'ab'.repeat(20), status: 'paused' }] }))
+  assert.deepEqual(make().entries.map(e => e.name), ['kept'])
+})
+
+test('a pause while the details arrive is kept', async t => {
+  const { make } = setup(t)
+  const engine = make()
+  const e = await engine.add(magnet, { all: true })
+  await once(e.torrent, 'metadata')
+  assert.equal(e.arriving, true)
+  await engine.pause(e)
+  await until(engine, () => !e.arriving)
+  assert.equal(e.status, 'paused')
+  assert.equal(e.files.length, 3, 'the details are kept')
+  e.peers = [peer]
+  engine.resume(e)
+  await until(engine, () => e.status === 'done')
+})
+
+test('adds to another folder when asked', async t => {
+  const { make, out } = setup(t)
+  const engine = make()
+  const e = await engine.add(magnet, { all: true, dir: path.join(out, 'elsewhere') })
+  await until(engine, () => e.status === 'done')
+  same(path.join(out, 'elsewhere'), 'c.txt')
+})
+
+test('one bad line does not hold back the others, from the box or another command', async t => {
+  const { make, out } = setup(t)
+  const engine = make()
+  const inbox = path.join(out, 'inbox')
+  fs.mkdirSync(inbox, { recursive: true })
+  const app = new App(engine, { settingsFile: path.join(out, 'settings.json'), inbox })
+  const first = await engine.add(torrentPath)
+  const other = path.join(tmp, 'other.torrent')
+  fs.writeFileSync(other, toTorrentFile({ ...seed, info: { ...seed.info, name: Buffer.from('other') }, files: undefined }))
+
+  const err = await app.addAll(`${torrentPath}\n${path.join(tmp, 'missing.torrent')}\n${other}`).catch(e => e)
+  assert.match(err.message, /^2 of 3 not added\. Already in your list/)
+  assert.deepEqual(err.failed, [torrentPath, path.join(tmp, 'missing.torrent')])
+  assert.deepEqual(engine.entries.map(e => e.name), ['demo', 'other'])
+  await assert.rejects(app.addAll('nothing here'), { message: 'File not found: nothing here' })
+
+  // What "torrent -y -o there --share <files>" leaves for the running copy.
+  await engine.remove(engine.entries[1])
+  fs.writeFileSync(path.join(inbox, '1.txt'), JSON.stringify({ items: [torrentPath, other], all: true, dir: path.join(out, 'there'), share: true }))
+  app.readInbox()
+  await until(engine, () => engine.entries.length === 2)
+  const added = engine.entries[1]
+  assert.deepEqual([added.dir, added.share, added.confirmed], [path.join(out, 'there'), true, true])
+  assert.match(app.ui.toast.text, /^1 of 2 not added/)
+  assert.equal(first.share, false)
+  await engine.pause(added)
 })

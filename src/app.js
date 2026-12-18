@@ -102,12 +102,24 @@ export class App {
     return bits && { count: bits.length * 8, has: i => bits[i >> 3] & (128 >> (i & 7)) }
   }
 
-  async addAll (text) {
-    const items = text.split(/[\r\n]+/).map(s => s.trim()).filter(Boolean)
+  // One line that cannot be added does not hold back the others. Afterwards
+  // the error says what went wrong and carries the lines that are left.
+  async addAll (text, options) {
+    const items = Array.isArray(text) ? text : text.split(/[\r\n]+/).map(s => s.trim()).filter(Boolean)
+    const failed = []
+    let problem
     for (const item of items) {
-      const entry = await this.engine.add(item)
-      if (entry) this.ui.index = this.engine.entries.indexOf(entry)
+      try {
+        const entry = await this.engine.add(item, options)
+        if (entry) this.ui.index = this.engine.entries.indexOf(entry)
+      } catch (err) {
+        failed.push(item)
+        problem ??= err.message
+      }
     }
+    if (!failed.length) return
+    const message = items.length === 1 ? problem : `${failed.length} of ${items.length} not added. ${problem}`
+    throw Object.assign(new Error(message), { failed })
   }
 
   // Links handed over by a second "torrent <link>" command.
@@ -119,7 +131,12 @@ export class App {
       try {
         const text = fs.readFileSync(file, 'utf8')
         fs.rmSync(file)
-        this.attempt(this.addAll(text))
+        // The other command sends its links together with its own options.
+        let message
+        try { message = JSON.parse(text) } catch {}
+        if (!Array.isArray(message?.items)) message = { items: text } // plain lines, as older versions sent
+        const { items, ...options } = message
+        this.attempt(this.addAll(items, options))
       } catch {}
     }
   }
@@ -223,7 +240,14 @@ export class App {
       if (key.name === 'return') {
         if (!m.text.trim()) return this.closeModal()
         m.busy = true
-        this.addAll(m.text).then(() => { if (this.ui.modal === m) this.closeModal() }, err => { m.busy = false; m.error = err.message })
+        this.addAll(m.text).then(() => { if (this.ui.modal === m) this.closeModal() }, err => {
+          m.busy = false
+          m.error = err.message
+          // What was added is gone from the box, so enter tries only the rest.
+          m.text = err.failed?.join('\n') ?? m.text
+          // The box was closed while this was being read: say it below instead.
+          if (this.ui.modal !== m) this.say(err.message, true)
+        })
       } else if (key.name === 'backspace') m.text = [...m.text].slice(0, -1).join('')
       else if (key.ctrl && key.name === 'u') m.text = ''
       else if (s && !key.ctrl && !key.meta && s >= ' ') m.text += s

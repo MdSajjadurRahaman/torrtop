@@ -173,7 +173,7 @@ export class App {
     throw Object.assign(new Error(message), { failed })
   }
 
-  // Links handed over by a second "torrent <link>" command.
+  // Links handed over by a second "torrtop <link>" command.
   readInbox () {
     for (const { items, options } of receive(this.inbox)) this.attempt(this.addAll(items, options))
   }

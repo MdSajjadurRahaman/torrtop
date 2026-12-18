@@ -16,6 +16,6 @@ export async function quarantine (paths) {
   if (process.platform !== 'darwin') return
   const time = Math.floor(Date.now() / 1000).toString(16).padStart(8, '0')
   for (let i = 0; i < files.length; i += 100) {
-    await run('/usr/bin/xattr', ['-w', 'com.apple.quarantine', `0081;${time};torrent-tui;`, ...files.slice(i, i + 100)])
+    await run('/usr/bin/xattr', ['-w', 'com.apple.quarantine', `0081;${time};torrtop;`, ...files.slice(i, i + 100)])
   }
 }

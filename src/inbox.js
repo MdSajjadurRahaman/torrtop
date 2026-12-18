@@ -1,4 +1,4 @@
-// How one "torrent" command hands links to the copy that is already running.
+// How one "torrtop" command hands links to the copy that is already running.
 import fs from 'node:fs'
 import path from 'node:path'
 

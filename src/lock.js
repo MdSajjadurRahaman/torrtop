@@ -10,7 +10,7 @@ export function holder (lock) {
   const pid = parseInt(text, 10)
   if (!pid || pid === process.pid) return null
   // The number may have been reused by another program since a crash.
-  return isRunning(pid, /torrent|cli\.js/) ? { pid, background: text.endsWith(' background') } : null
+  return isRunning(pid, /torrtop|torrent|cli\.js/) ? { pid, background: text.endsWith(' background') } : null
 }
 
 /**

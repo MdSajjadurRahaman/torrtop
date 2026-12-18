@@ -1,21 +1,46 @@
 {
-  "name": "torrent-tui",
+  "name": "torrtop",
   "version": "0.1.0",
-  "description": "A good-looking torrent downloader for the terminal",
+  "description": "A torrent client for your terminal that tells you why a download is slow, and plays the video while you wait",
+  "keywords": [
+    "torrent",
+    "bittorrent",
+    "magnet",
+    "tui",
+    "terminal",
+    "cli",
+    "downloader",
+    "streaming",
+    "webtorrent"
+  ],
+  "author": "Md Sajjadur Rahaman",
+  "license": "MIT",
   "type": "module",
-  "private": true,
   "bin": {
-    "torrent": "src/cli.js"
+    "torrtop": "dist/cli.js"
   },
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "start": "node src/cli.js",
-    "test": "node --test"
+    "build": "node build.js",
+    "test": "node --test",
+    "prepack": "node build.js",
+    "check-package": "node check-package.js"
   },
   "engines": {
     "node": ">=22"
   },
   "dependencies": {
+    "fs-native-extensions": "^1.6.0"
+  },
+  "optionalDependencies": {
+    "utp-native": "^2.5.3"
+  },
+  "devDependencies": {
     "cross-fetch-ponyfill": "file:stubs/cross-fetch-ponyfill",
+    "esbuild": "0.28.2",
     "fs-chunk-store": "^5.0.1",
     "ip": "file:stubs/ip",
     "node-fetch": "^3.3.2",
@@ -30,6 +55,5 @@
     "@silentbot1/nat-api": {
       "cross-fetch-ponyfill": "1.0.3"
     }
-  },
-  "license": "MIT"
+  }
 }

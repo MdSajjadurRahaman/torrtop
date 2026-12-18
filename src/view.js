@@ -415,7 +415,7 @@ export function render (ui, w, h) {
   const { limits } = ui
   const limited = limits && (effective(limits, 'down') >= 0 || effective(limits, 'up') >= 0)
   const mark = !limited ? '' : limits.slow ? (w < 60 ? 'slow' : 'slow mode') : (w < 60 ? 'limit' : 'limited')
-  const head = ['', `  ${sides(gradientText(ui.theme, '▰▰▱ TORRENT', i => i / 11 + ui.time * 0.15),
+  const head = ['', `  ${sides(gradientText(ui.theme, '▰▰▱ TORRTOP', i => i / 11 + ui.time * 0.15),
     `${mark && paint(DIM, mark) + '   '}${bold(gradient(ui.theme, 0.2), `↓ ${speed(down)}`)}   ${paint(THEMES[ui.theme].up, `↑ ${speed(up)}`)}`, inner)}`, '']
   const foot = ['', `  ${ui.toast
     ? paint(ui.toast.bad ? BAD : GOOD, truncate(clean(ui.toast.text), inner))

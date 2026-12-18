@@ -6,16 +6,17 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { carryOn, handOver, sessionFile, start, stop, work, working } from './background.js'
 import { bytes, clean, truncate, unfinished } from './format.js'
+import { dataFolder } from './home.js'
 import { send, waiting } from './inbox.js'
 import { ADVICE, readLimit, savedLimits } from './limits.js'
 import { holder, release, take } from './lock.js'
 import { expandHome, writeAtomic } from './system.js'
 import { LABEL } from './view.js'
 
-const USAGE = `torrent: download torrents in your terminal
+const USAGE = `torrtop: download torrents in your terminal
 
-  torrent                      open the app
-  torrent <link or file> ...   open it and add these
+  torrtop                      open the app
+  torrtop <link or file> ...   open it and add these
                                (or hand them to the copy already running)
 
   -o, --output <folder>   where to save (default: ~/Downloads/torrents)
@@ -75,7 +76,8 @@ if (!Number.isInteger(max) || max < 1) fail('--max needs a whole number of 1 or 
 const down = limit('down')
 const up = limit('up')
 
-const home = path.resolve(process.env.TORRENT_HOME || path.join(os.homedir(), '.torrent-tui'))
+let home
+try { home = path.resolve(process.env.TORRENT_HOME || dataFolder(os.homedir())) } catch (err) { fail(err.message) }
 const inbox = path.join(home, 'inbox')
 const lock = path.join(home, 'lock')
 const settingsFile = path.join(home, 'settings.json')
@@ -161,7 +163,7 @@ const usual = { dir: path.join(os.homedir(), 'Downloads', 'torrents'), max: 3, s
 const terminal = process.stdin.isTTY && process.stdout.isTTY
 if (opts.background || (held && !terminal)) {
   if (held && !positionals.length) {
-    console.log('Already running in the background. Use torrent --status or torrent --stop.')
+    console.log('Already running in the background. Use torrtop --status or torrtop --stop.')
     process.exit(0)
   }
   // Nobody would see there what is wrong with a link, so find out here.
@@ -177,7 +179,7 @@ if (opts.background || (held && !terminal)) {
         if (same) {
           known++
           const still = ['paused', 'choosing', 'error'].includes(same.status)
-          console.log(`Already in your list: ${truncate(clean(same.name), 60)} (${LABEL[same.status] ?? 'Unknown'}).${still ? ' Run torrent to go on with it.' : ''}`)
+          console.log(`Already in your list: ${truncate(clean(same.name), 60)} (${LABEL[same.status] ?? 'Unknown'}).${still ? ' Run torrtop to go on with it.' : ''}`)
           continue
         }
       }
@@ -194,7 +196,7 @@ if (opts.background || (held && !terminal)) {
   if (good.length) send(inbox, message)
   const limits = { down, up, ...savedLimits(readJson(settingsFile), given) }
   await goOn({ dir: message.dir ?? usual.dir, max, share: !!opts.share, limits })
-  console.log('Downloading in the background. Run torrent to see it, or torrent --stop to stop.')
+  console.log('Downloading in the background. Run torrtop to see it, or torrtop --stop to stop.')
   process.exit(0)
 }
 
@@ -230,19 +232,19 @@ app.onQuit = async ({ background } = {}) => {
   if (background) {
     release(lock)
     await goOn({ dir: engine.dir, max: engine.max, share: engine.share, limits: engine.limits })
-    process.stdout.write('Going on in the background. Run torrent to see it, or torrent --stop to stop.\n')
+    process.stdout.write('Going on in the background. Run torrtop to see it, or torrtop --stop to stop.\n')
     const waiting = engine.entries.filter(e => e.status === 'choosing').length
     if (waiting) process.stdout.write(`${waiting} ${waiting === 1 ? 'waits' : 'wait'} until you choose the files in the app.\n`)
     process.exit(0)
   }
   const n = unfinished(engine.entries)
-  process.stdout.write(`Progress saved. ${n ? `${n} ${n === 1 ? 'download is' : 'downloads are'} stopped until you run torrent again.` : 'Run torrent again to continue.'}\n`)
+  process.stdout.write(`Progress saved. ${n ? `${n} ${n === 1 ? 'download is' : 'downloads are'} stopped until you run torrtop again.` : 'Run torrtop again to continue.'}\n`)
   process.exit(0)
 }
 const crash = err => {
   app.restore?.()
   try { engine.save() } catch {}
-  process.stderr.write(`torrent stopped because of a problem: ${err?.stack ?? err}\n`)
+  process.stderr.write(`torrtop stopped because of a problem: ${err?.stack ?? err}\n`)
   process.exit(1)
 }
 process.on('uncaughtException', crash)

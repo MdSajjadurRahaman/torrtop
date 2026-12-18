@@ -104,7 +104,7 @@ test('finished files carry the downloaded mark', { skip: !['darwin', 'win32'].in
     return assert.match(fs.readFileSync(`${engine.diskPaths(e)[0]}:Zone.Identifier`, 'utf8'), /ZoneId=3/)
   }
   const mark = execFileSync('/usr/bin/xattr', ['-p', 'com.apple.quarantine', engine.diskPaths(e)[0]], { encoding: 'utf8' })
-  assert.match(mark, /^0081;[0-9a-f]{8};torrent-tui;/)
+  assert.match(mark, /^0081;[0-9a-f]{8};torrtop;/)
 })
 
 test('knows local addresses from public ones', () => {

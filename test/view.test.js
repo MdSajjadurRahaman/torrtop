@@ -122,7 +122,7 @@ test('the top line reminds people of a limit', () => {
   assert.doesNotMatch(top(80, { down: -1, up: -1, slow: false }), /limit|slow/)
   assert.match(top(80, { down: 5e6, up: -1, slow: false }), /limited/)
   assert.match(top(80, { down: -1, up: -1, slow: true }), /slow mode/)
-  assert.match(top(50, { down: -1, up: -1, slow: true }), /TORRENT +slow +\u2193 4\.00 MB\/s +\u2191 200 KB\/s/)
+  assert.match(top(50, { down: -1, up: -1, slow: true }), /TORRTOP +slow +\u2193 4\.00 MB\/s +\u2191 200 KB\/s/)
 })
 
 test('help shows every key in a standard window', () => {

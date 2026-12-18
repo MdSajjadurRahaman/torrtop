@@ -354,3 +354,73 @@ test('one bad line does not hold back the others, from the box or another comman
   assert.equal(first.share, false)
   await engine.pause(added)
 })
+
+// Stands in for a full disk: nothing can be written any more.
+function fillDisk (t) {
+  return t.mock.method(fs, 'writeFileSync', () => {
+    throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' })
+  })
+}
+
+test('a full disk stops the download with an explanation, and the app goes on', async t => {
+  const { make } = setup(t)
+  const engine = make()
+  const warnings = []
+  engine.on('warning', text => warnings.push(text))
+  const e = await engine.add(torrentPath)
+  const disk = fillDisk(t)
+  engine.fail(e, Object.assign(new Error('write'), { code: 'ENOSPC' }))
+  assert.equal(e.error, 'The disk is full')
+  engine.save()
+  assert.deepEqual(warnings, ['Could not save your list: the disk is full'], 'said once, not every time')
+  disk.mock.restore()
+  engine.save()
+  assert.equal(engine.unsaved, false)
+  const [saved] = JSON.parse(fs.readFileSync(path.join(engine.home, 'state.json'), 'utf8')).entries
+  assert.equal(saved.status, 'error')
+})
+
+test('progress that could not be saved is saved later', async t => {
+  const { make } = setup(t, { down: 500_000 })
+  const engine = make()
+  const e = await engine.add(torrentPath)
+  e.peers = [peer]
+  await engine.choose(e, e.files.map(() => true))
+  await until(engine, () => e.torrent?.ready && e.dirty)
+  const disk = fillDisk(t)
+  engine.saveProgress(e)
+  assert.ok(e.dirty)
+  disk.mock.restore()
+  engine.saveProgress(e)
+  assert.ok(!e.dirty)
+})
+
+test('warns when everything is downloaded without asking and does not fit', async t => {
+  const { make } = setup(t)
+  const engine = make()
+  t.mock.method(fs.promises, 'statfs', async () => ({ bavail: 1000, bsize: 1000 }))
+  const warned = once(engine, 'warning', { signal: AbortSignal.timeout(5000) })
+  await engine.add(torrentPath, { all: true })
+  assert.match((await warned)[0], /Not enough space for demo: needs 5\.00 MB, 1\.00 MB free/)
+})
+
+test('the file list learns how much space is free', async t => {
+  const { make } = setup(t)
+  const engine = make()
+  t.mock.method(fs.promises, 'statfs', async () => ({ bavail: 1000, bsize: 1000 }))
+  const app = new App(engine, { settingsFile: path.join(engine.home, 'settings.json'), inbox: engine.home })
+  const e = await engine.add(torrentPath)
+  app.openFiles(e)
+  await until(engine, () => app.ui.modal.free === 1_000_000)
+})
+
+test('long help scrolls, and other keys close it', t => {
+  const { make } = setup(t)
+  const engine = make()
+  const app = new App(engine, { settingsFile: path.join(engine.home, 'settings.json'), inbox: engine.home })
+  app.onKey('?', {})
+  app.onKey(undefined, { name: 'down' })
+  assert.deepEqual([app.ui.modal.type, app.ui.modal.top], ['help', 1])
+  app.onKey('x', { name: 'x' })
+  assert.equal(app.ui.modal, null)
+})

@@ -5,9 +5,10 @@ import { fileURLToPath } from 'node:url'
 import WebTorrent from 'webtorrent'
 import parseTorrent, { toTorrentFile } from 'parse-torrent'
 import FSChunkStore from 'fs-chunk-store'
+import { missing, spaceProblem } from './format.js'
 import { guardUdp, publicTrackers } from './network.js'
 import { quarantine } from './quarantine.js'
-import { expandHome, inside, safePath, windows, writeAtomic } from './system.js'
+import { expandHome, freeSpace, inside, safePath, windows, writeAtomic } from './system.js'
 
 guardUdp()
 
@@ -86,6 +87,7 @@ export class Engine extends EventEmitter {
     this.share = share
     this.entries = []
     this.closed = false
+    this.unsaved = false
     fs.mkdirSync(home, { recursive: true, mode: 0o700 })
     this.client = new WebTorrent({ downloadLimit: down, uploadLimit: up, maxConns: 60, ...client })
     // WebTorrent carries on after smaller problems. Windows, for example, can
@@ -130,7 +132,7 @@ export class Engine extends EventEmitter {
       magnet: s.magnet ?? null,
       name: s.name,
       dir: s.dir ?? this.dir,
-      files: s.files ?? [], // { path, length, selected, padding, done }
+      files: s.files ?? [], // { path, length, selected, padding, done, got }
       status: s.status ?? 'queued',
       autoAll: s.autoAll ?? false,
       confirmed: s.confirmed ?? false,
@@ -154,13 +156,24 @@ export class Engine extends EventEmitter {
     const keep = ['hash', 'magnet', 'name', 'dir', 'files', 'status', 'autoAll', 'confirmed',
       'share', 'uploaded', 'size', 'got', 'addedAt', 'error', 'recheck']
     const entries = this.entries.map(e => Object.fromEntries(keep.map(k => [k, e[k]])))
-    writeAtomic(path.join(this.home, 'state.json'), JSON.stringify({ version: 1, entries }, null, 1))
+    this.write(path.join(this.home, 'state.json'), JSON.stringify({ version: 1, entries }, null, 1))
+  }
+
+  // Saving happens all the time and in many places, so a full disk must not
+  // stop the app there. Say it once, and try again at the next save.
+  write (file, data) {
+    try { writeAtomic(file, data) } catch (err) {
+      if (!this.unsaved) this.emit('warning', `Could not save your list: ${err.code === 'ENOSPC' ? 'the disk is full' : err.message}`)
+      this.unsaved = true
+      return false
+    }
+    this.unsaved = false
+    return true
   }
 
   saveProgress (entry) {
     if (!entry.torrent?.ready || !entry.dirty) return
-    entry.dirty = false
-    writeAtomic(this.file(entry, 'bits'), entry.torrent.bitfield.buffer)
+    entry.dirty = !this.write(this.file(entry, 'bits'), entry.torrent.bitfield.buffer)
   }
 
   // ---- list operations ----
@@ -247,7 +260,10 @@ export class Engine extends EventEmitter {
       return { path: f.path, length: f.length, selected: !padding, padding, done: false }
     })
     this.measure(entry)
-    if (entry.autoAll) entry.confirmed = true
+    if (entry.autoAll) {
+      entry.confirmed = true
+      this.warnSpace(entry)
+    }
     if (hold) {
       entry.status = 'paused'
     } else if (entry.confirmed) {
@@ -269,6 +285,13 @@ export class Engine extends EventEmitter {
     this.measure(entry)
     this.save()
     this.pump()
+  }
+
+  // Nobody sees the file list, which shows the free space, with --all.
+  async warnSpace (entry) {
+    const free = await freeSpace(entry.dir).catch(() => undefined)
+    const problem = spaceProblem(missing(entry.files.filter(f => f.selected)), free, entry.name)
+    if (problem) this.emit('warning', problem)
   }
 
   measure (entry) {
@@ -493,7 +516,8 @@ export class Engine extends EventEmitter {
     entry.numPeers = t.numPeers
     if (!t.ready || entry.status === 'metadata') return
     entry.uploaded = (entry.baseUploaded ?? 0) + t.uploaded
-    entry.got = t.files.reduce((n, f, i) => n + (entry.files[i].selected ? f.downloaded : 0), 0)
+    t.files.forEach((f, i) => { entry.files[i].got = f.downloaded })
+    entry.got = entry.files.reduce((n, f) => n + (f.selected ? f.got : 0), 0)
   }
 
   tick () {

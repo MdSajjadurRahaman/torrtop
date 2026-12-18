@@ -18,6 +18,15 @@ export function duration (seconds) {
   return `${Math.floor(s / 86400)}d ${Math.floor(s % 86400 / 3600)}h`
 }
 
+/** Bytes that these files still need on disk. */
+export const missing = files => files.reduce((n, f) => n + (f.done ? 0 : Math.max(0, f.length - (f.got ?? 0))), 0)
+
+/** Says that a download does not fit, or nothing when it does or when that is unknown. */
+export function spaceProblem (need, free, name) {
+  if (free === undefined || need <= free) return null
+  return `Not enough space${name ? ` for ${name}` : ''}: needs ${bytes(need)}, ${bytes(free)} free`
+}
+
 // Parses "500k", "5M", "1.5MB" into bytes per second.
 export function parseSize (text) {
   const m = /^(\d+(?:\.\d+)?)\s*([kmg]?)b?(?:\/s)?$/i.exec(String(text).trim())

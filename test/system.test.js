@@ -1,9 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { expandHome, inside, isRunning, revealCommand, safePath } from '../src/system.js'
+import { expandHome, fileManager, freeSpace, inside, isRunning, revealCommand, safePath } from '../src/system.js'
 
 test('replaces names that Windows cannot save', () => {
   const cases = {
@@ -40,4 +41,17 @@ test('folders', () => {
   assert.ok(!inside(path.join(root, 'a'), path.join(root, 'ab')))
   assert.equal(expandHome('~/x'), path.join(os.homedir(), 'x'))
   assert.equal(expandHome('~x'), '~x')
+})
+
+test('names the file manager of each system', () => {
+  assert.equal(fileManager('darwin'), 'Finder')
+  assert.equal(fileManager('win32'), 'File Explorer')
+  assert.equal(fileManager('linux'), 'your file manager')
+})
+
+test('free space, also for a folder that does not exist yet', async t => {
+  assert.ok(await freeSpace(path.join(os.tmpdir(), 'not-there', 'nor-this')) > 0)
+  // Newer versions of Node report the size of the counted blocks separately.
+  t.mock.method(fs.promises, 'statfs', async () => ({ bavail: 10, bsize: 4096, frsize: 512 }))
+  assert.equal(await freeSpace(os.tmpdir()), 5120)
 })

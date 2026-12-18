@@ -111,7 +111,9 @@ const app = new App(engine, { settingsFile: path.join(home, 'settings.json'), in
 app.onQuit = async () => {
   process.stdout.write('Saving...\r')
   await engine.close()
-  process.stdout.write('Progress saved. Run torrent again to continue.\n')
+  process.stdout.write(engine.unsaved
+    ? 'The latest progress could not be saved. Check that the disk is not full.\n'
+    : 'Progress saved. Run torrent again to continue.\n')
   process.exit(0)
 }
 const crash = err => {

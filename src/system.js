@@ -41,6 +41,24 @@ export function revealCommand (target, platform = process.platform) {
   return ['xdg-open', [path.dirname(target)], {}]
 }
 
+/** What people call the program that revealCommand opens. */
+export function fileManager (platform = process.platform) {
+  return { darwin: 'Finder', win32: 'File Explorer' }[platform] ?? 'your file manager'
+}
+
+/** Bytes that can still be written to the disk that holds, or will hold, `dir`. */
+export async function freeSpace (dir) {
+  try {
+    const { bavail, bsize, frsize } = await fs.promises.statfs(dir)
+    return bavail * (frsize ?? bsize)
+  } catch (err) {
+    // The folder is only made when the download starts: ask about its parent.
+    const parent = path.dirname(dir)
+    if (err.code !== 'ENOENT' || parent === dir) throw err
+    return freeSpace(parent)
+  }
+}
+
 /**
  * Windows forbids some names and quietly changes others: "a:b" is a hidden part
  * of "a", "plan." becomes "plan" and "nul.txt" is a device. Replace those.

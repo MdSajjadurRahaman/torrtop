@@ -1,4 +1,5 @@
-import { bytes, clean, duration, pad, padStart, speed, truncate, width } from './format.js'
+import { bytes, clean, duration, missing, pad, padStart, spaceProblem, speed, truncate, width } from './format.js'
+import { fileManager } from './system.js'
 import {
   BAD, DIM, FAINT, GOOD, RESET, TEXT, THEMES, bg, bold, fg, gradient, gradientText, mix, paint, wave
 } from './theme.js'
@@ -22,7 +23,7 @@ export const HELP = [
   ['p, space', 'Pause or resume'],
   ['f', 'Choose which files to download'],
   ['s', 'Keep sharing after it finishes, on or off'],
-  ['o', 'Show the files in Finder'],
+  ['o', `Show the files in ${fileManager()}`],
   ['r', 'Remove from the list'],
   ['t', 'Change colours'],
   ['q', 'Save and quit']
@@ -123,7 +124,14 @@ const LABEL = {
   error: 'Stopped'
 }
 
-function statusLine (ui, e) {
+// Joins the parts that fit, most important first.
+function parts (list, w) {
+  const sep = paint(FAINT, '  ·  ')
+  while (list.length > 1 && width(list.join(sep)) > w) list = list.slice(0, -1)
+  return list.join(sep)
+}
+
+function statusLine (ui, e, w) {
   const sep = paint(FAINT, '  ·  ')
   const d = text => paint(DIM, text)
   const amount = `${bytes(e.got)} of ${bytes(e.size)}`
@@ -135,12 +143,12 @@ function statusLine (ui, e) {
     case 'choosing': return paint(gradient(ui.theme, 0.5), LABEL.choosing) + d('  (press enter)')
     case 'downloading':
       if (!e.down && !e.numPeers) return `${spin} ${d('Looking for peers')}${sep}${d(amount)}`
-      return [
-        bold(gradient(ui.theme, 0.2), `↓ ${speed(e.down)}`), paint(THEMES[ui.theme].up, `↑ ${speed(e.up)}`),
-        d(amount), d(peers), d(e.eta === Infinity ? 'stalled' : `${duration(e.eta)} left`)
-      ].join(sep)
-    case 'seeding': return [paint(GOOD, LABEL.seeding), paint(THEMES[ui.theme].up, `↑ ${speed(e.up)}`),
-      d(`${bytes(e.uploaded)} shared`), d(peers)].join(sep)
+      return parts([
+        bold(gradient(ui.theme, 0.2), `↓ ${speed(e.down)}`), d(e.eta === Infinity ? 'stalled' : `${duration(e.eta)} left`),
+        d(amount), d(peers), paint(THEMES[ui.theme].up, `↑ ${speed(e.up)}`)
+      ], w)
+    case 'seeding': return parts([paint(GOOD, LABEL.seeding), paint(THEMES[ui.theme].up, `↑ ${speed(e.up)}`),
+      d(`${bytes(e.uploaded)} shared`), d(peers)], w)
     case 'done': return paint(GOOD, LABEL.done) + sep + d(bytes(e.size))
     case 'error': return paint(BAD, `${LABEL.error}: ${clean(e.error ?? 'unknown problem')}`)
     default: return d(LABEL[e.status]) + sep + d(amount)
@@ -157,7 +165,7 @@ function card (ui, e, selected, w) {
   return [
     `${edge} ${sides(selected ? bold(TEXT, name) : paint(mix(TEXT, DIM, 0.4), name), bold(selected ? TEXT : DIM, percent), inner)}`,
     `${edge} ${bar(ui.theme, fraction, inner, { time: ui.time, live: e.status === 'downloading' && e.down > 0, color })}`,
-    `${edge} ${fit(statusLine(ui, e), inner)}`,
+    `${edge} ${fit(statusLine(ui, e, inner), inner)}`,
     ''
   ]
 }
@@ -186,14 +194,14 @@ function details (ui, e, w, h) {
   return lines.slice(0, h).map(l => `  ${l}`)
 }
 
-function box (ui, title, body, w) {
+function box (ui, title, body, w, tight) {
   const line = (a, b, c) => paint(gradient(ui.theme, 0.5), a + b + c)
   const side = paint(gradient(ui.theme, 0.5), '│')
   const head = ` ${title} `
   return [
     paint(gradient(ui.theme, 0.5), '╭─') + gradientText(ui.theme, head) +
       paint(gradient(ui.theme, 0.5), '─'.repeat(Math.max(0, w - 3 - width(head))) + '╮'),
-    ...['', ...body, ''].map(l => `${side} ${fit(l, w - 4)} ${side}`),
+    ...(tight ? body : ['', ...body, '']).map(l => `${side} ${fit(l, w - 4)} ${side}`),
     line('╰', '─'.repeat(w - 2), '╯')
   ]
 }
@@ -204,6 +212,8 @@ function modalBox (ui, w, h) {
   const m = ui.modal
   const bw = Math.min(w - 4, m.type === 'help' ? 72 : 84)
   const inner = bw - 4
+  const tight = h < 20 // no empty lines along the edges
+  const space = h - 5 - (tight ? 2 : 4) // lines for the contents
   if (m.type === 'add') {
     const cursor = Math.floor(ui.time * 2) % 2 ? paint(gradient(ui.theme, 0.3), '▏') : ' '
     let shown = clean(m.text)
@@ -213,10 +223,10 @@ function modalBox (ui, w, h) {
       `${paint(gradient(ui.theme, 0.3), '›')} ${paint(TEXT, shown)}${cursor}`, '',
       m.error ? paint(BAD, truncate(clean(m.error), inner)) : m.busy ? paint(DIM, 'Reading it...') : '', '',
       keys([['enter', 'add'], ['esc', 'cancel']])
-    ], bw)
+    ], bw, tight)
   }
   if (m.type === 'files') {
-    const room = Math.max(1, Math.min(m.rows.length, h - 12))
+    const room = Math.max(1, Math.min(m.rows.length, space - 6))
     m.top = Math.min(Math.max(m.top ?? 0, m.index - room + 1), m.index)
     const rows = m.rows.slice(m.top, m.top + room).map((r, i) => {
       const here = m.top + i === m.index
@@ -226,12 +236,14 @@ function modalBox (ui, w, h) {
         paint(DIM, padStart(bytes(r.file.length), 8)), inner)
     })
     const on = m.rows.filter(r => r.on)
+    const size = bytes(on.reduce((n, r) => n + r.file.length, 0))
+    const problem = m.error ?? spaceProblem(missing(on.map(r => r.file)), m.free)
     return box(ui, 'Choose files', [
       bold(TEXT, truncate(clean(m.entry.name), inner)), '', ...rows, '',
-      sides(paint(DIM, `${on.length} of ${m.rows.length} files`), bold(TEXT, bytes(on.reduce((n, r) => n + r.file.length, 0))), inner),
-      m.error ? paint(BAD, m.error) : '',
+      sides(paint(DIM, `${on.length} of ${m.rows.length} files`), bold(TEXT, size) + (m.free === undefined ? '' : paint(DIM, `, ${bytes(m.free)} free`)), inner),
+      problem ? paint(BAD, truncate(problem, inner)) : '',
       keys([['space', 'tick'], ['a', 'all or none'], ['enter', 'download'], ['esc', 'later']])
-    ], bw)
+    ], bw, tight)
   }
   if (m.type === 'remove') {
     const options = ['Remove from the list, keep the files', 'Remove and permanently delete the files', 'Cancel']
@@ -239,11 +251,13 @@ function modalBox (ui, w, h) {
       bold(TEXT, truncate(clean(m.entry.name), inner)), '',
       ...options.map((o, i) => m.index === i ? bold(i === 1 ? BAD : TEXT, `› ${o}`) : paint(DIM, `  ${o}`)), '',
       keys([['up/down', 'move'], ['enter', 'confirm'], ['esc', 'cancel']])
-    ], bw)
+    ], bw, tight)
   }
+  const room = Math.min(HELP.length, space - 2)
+  m.top = Math.max(0, Math.min(m.top ?? 0, HELP.length - room))
   return box(ui, 'Keys', [
-    ...HELP.map(([k, v]) => `${bold(gradient(ui.theme, 0.3), pad(k, 15))}${paint(TEXT, v)}`), '', keys([['esc', 'close']])
-  ], bw)
+    ...HELP.slice(m.top, m.top + room).map(([k, v]) => `${bold(gradient(ui.theme, 0.3), pad(k, 15))}${paint(TEXT, v)}`), '', keys([...(room < HELP.length ? [['up/down', 'see all keys']] : []), ['esc', 'close']])
+  ], bw, tight)
 }
 
 /** Draws the whole screen: returns exactly h lines, each w columns wide. */
@@ -274,14 +288,16 @@ export function render (ui, w, h) {
       center(paint(DIM, truncate(`Files are saved in ${clean(ui.dir)}`, inner)), w)]
     body = [...Array(Math.max(0, Math.floor((room - block.length) / 2))).fill(''), ...block]
   } else {
-    if (room >= 18) {
-      const gh = room >= 30 ? 6 : 4
+    // With details open, a standard window only has room for the chosen torrent.
+    const tall = room >= 30
+    if (ui.details ? tall : room >= 18) {
+      const gh = tall ? 6 : 4
       body.push(...graph(ui.theme, ui.history, inner, gh).map(l => `  ${l}`))
       const peak = Math.max(0, ...ui.history.slice(-inner * 2))
       body.push(`  ${sides('', paint(DIM, `peak ${speed(peak)}`), inner)}`, '')
     }
     const left = room - body.length
-    const detailRows = ui.details ? Math.max(6, left - Math.min(entries.length, 2) * 4) : 0
+    const detailRows = ui.details ? Math.max(1, left - Math.min(entries.length, tall ? 2 : 1) * 4) : 0
     const fitCards = Math.max(1, Math.floor((left - detailRows + 1) / 4))
     ui.top = Math.max(0, Math.min(Math.max(ui.top, ui.index - fitCards + 1), ui.index, entries.length - fitCards))
     const cards = entries.slice(ui.top, ui.top + fitCards).flatMap((e, i) => card(ui, e, ui.top + i === ui.index, w))

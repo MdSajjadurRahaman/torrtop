@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import readline from 'node:readline'
-import { revealCommand } from './system.js'
+import { freeSpace, revealCommand } from './system.js'
 import { THEME_NAMES } from './theme.js'
 import { render } from './view.js'
 
@@ -145,7 +145,8 @@ export class App {
     if (this.ui.modal) return
     if (!entry.files.length) return this.say('Still finding out what is in this torrent', true)
     const rows = entry.files.map((file, i) => ({ file, i, on: file.selected })).filter(r => !r.file.padding)
-    this.ui.modal = { type: 'files', entry, rows, index: 0 }
+    const modal = this.ui.modal = { type: 'files', entry, rows, index: 0 }
+    freeSpace(entry.dir).then(free => { modal.free = free }, () => {}) // unknown: shown without it
   }
 
   closeModal () {
@@ -208,7 +209,7 @@ export class App {
         return
       }
     }
-    if (s === '?' || s === 'h') { this.ui.modal = { type: 'help' }; return }
+    if (s === '?' || s === 'h') { this.ui.modal = { type: 'help', top: 0 }; return }
     if (!e) return
     switch (key.name) {
       case 'return': if (e.status === 'choosing') this.openFiles(e); else this.ui.details = !this.ui.details; return
@@ -233,7 +234,12 @@ export class App {
     const m = this.ui.modal
     if (key.name === 'escape') return this.closeModal()
     const move = n => { const len = m.rows?.length ?? 3; m.index = (m.index + n + len) % len }
-    if (m.type === 'help') return this.closeModal()
+    if (m.type === 'help') {
+      if (key.name === 'up' || key.name === 'k') m.top-- // view.js keeps it in range
+      else if (key.name === 'down' || key.name === 'j') m.top++
+      else this.closeModal()
+      return
+    }
     if (m.type === 'add') {
       if (m.busy) return
       m.error = null

@@ -185,6 +185,32 @@ for (const [name, victim] of [['no?tes.txt', 'notes.txt'], ['plan.', 'plan'], ['
   })
 }
 
+function writeTorrent (file, name, files) {
+  const info = { name: Buffer.from(name), 'piece length': 16384, pieces: Buffer.alloc(20) }
+  info.files = files.map(([p, length]) => ({ length, path: p.map(x => Buffer.from(x)) }))
+  fs.writeFileSync(path.join(tmp, file), toTorrentFile({ info }))
+  return path.join(tmp, file)
+}
+
+test('refuses names that turn into a folder or lead outside when saved', async t => {
+  const engine = setup(t).make()
+  for (const bad of ['?', '.?.', '.?']) {
+    const p = writeTorrent('odd.torrent', 'x', [[['ok'], 5], [[bad], 0]])
+    await assert.rejects(engine.add(p, { all: true }), /Refused/, bad)
+  }
+  assert.equal(engine.entries.length, 0)
+})
+
+test('reports a problem creating an empty file instead of crashing', async t => {
+  const { make, out } = setup(t)
+  const engine = make()
+  const e = await engine.add(writeTorrent('empty.torrent', 'x', [[['real'], 5], [['empty'], 0]]))
+  fs.mkdirSync(path.join(out, 'x', 'empty'), { recursive: true }) // a folder is in the way
+  fs.writeFileSync(engine.file(e, 'bits'), Buffer.from([0]))
+  await engine.choose(e, e.files.map(f => f.path.endsWith('empty')))
+  await until(engine, () => e.status === 'error')
+})
+
 test('explains bad input', async t => {
   const engine = setup(t).make()
   await assert.rejects(engine.add('magnet:?xt=nope'), /not valid/)

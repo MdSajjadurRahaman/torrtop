@@ -203,10 +203,14 @@ export class Engine extends EventEmitter {
   }
 
   gotMetadata (entry, parsed) {
-    for (const f of parsed.files) {
-      const full = path.resolve(entry.dir, f.path)
-      if (!full.startsWith(entry.dir + path.sep)) throw new Error('Refused: this torrent tries to write outside the download folder')
-    }
+    // Check the paths as they will really be saved: "a/?" becomes the folder "a".
+    const saved = this.diskPaths({ dir: entry.dir, files: parsed.files })
+    saved.forEach((full, i) => {
+      const folder = path.resolve(entry.dir, path.dirname(parsed.files[i].path))
+      if (!full.startsWith(entry.dir + path.sep) || path.dirname(full) !== folder) {
+        throw new Error('Refused: this torrent has a file name that is not safe to save')
+      }
+    })
     writeAtomic(this.file(entry, 'torrent'), toTorrentFile(parsed))
     fs.rmSync(this.file(entry, 'bits'), { force: true })
     entry.name = parsed.name
@@ -384,13 +388,7 @@ export class Engine extends EventEmitter {
     if (!t?.ready) return
     entry.files.forEach((f, i) => { f.done = hasFile(t, t.files[i]) })
     if (entry.status !== 'downloading' || entry.files.some(f => f.selected && !f.done)) return
-    const paths = this.diskPaths(entry)
-    for (const [i, f] of entry.files.entries()) {
-      if (!f.selected || f.length) continue
-      const full = paths[i]
-      fs.mkdirSync(path.dirname(full), { recursive: true })
-      fs.closeSync(fs.openSync(full, 'a'))
-    }
+    try { this.createEmptyFiles(entry) } catch (err) { return this.fail(entry, err) }
     entry.got = entry.size
     entry.history = []
     entry.status = entry.share ? 'seeding' : 'done'
@@ -399,6 +397,16 @@ export class Engine extends EventEmitter {
       this.save()
       this.emit('finished', entry)
       this.pump()
+    })
+  }
+
+  // The storage library only writes files that have content.
+  createEmptyFiles (entry) {
+    const paths = this.diskPaths(entry)
+    entry.files.forEach((f, i) => {
+      if (!f.selected || f.length) return
+      fs.mkdirSync(path.dirname(paths[i]), { recursive: true })
+      fs.closeSync(fs.openSync(paths[i], 'a'))
     })
   }
 

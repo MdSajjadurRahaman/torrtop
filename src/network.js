@@ -33,14 +33,14 @@ export function isLocal (address) {
   if (!family) return false
   if (family === 6) {
     const inner = innerIPv4(ip)
-    if (inner) return isLocal(inner)
+    if (inner && isLocal(inner)) return true
   }
   if (local.check(ip, `ipv${family}`)) return true
   if (family === 4) return false
   // With IPv6, devices at home have public addresses that share our prefix.
   const home = new net.BlockList()
   for (const a of Object.values(os.networkInterfaces()).flat()) {
-    if (a.family === 'IPv6') home.addSubnet(a.address.split('%')[0], 64, 'ipv6')
+    if (a.family === 'IPv6' && !a.internal) home.addSubnet(a.address.split('%')[0], 64, 'ipv6')
   }
   return home.check(ip, 'ipv6')
 }

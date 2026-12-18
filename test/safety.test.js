@@ -114,6 +114,15 @@ test('knows local addresses from public ones', () => {
   assert.deepEqual(publicTrackers([...ok, 'udp://192.168.0.1:80', 'udp://[::1]:80', 'nonsense']), ok)
 })
 
+test('devices that share our IPv6 prefix are local, whatever the prefix', t => {
+  t.mock.method(os, 'networkInterfaces', () => ({
+    lo0: [{ family: 'IPv6', address: '::1', internal: true }],
+    en0: ['2002:101:101:1::5', '2606:4700:1:2::5', '64:ff9b::5'].map(address => ({ family: 'IPv6', address, internal: false }))
+  }))
+  for (const ip of ['2002:101:101:1::9', '2606:4700:1:2::9', '64:ff9b::1.1.1.1']) assert.ok(isLocal(ip), ip)
+  for (const ip of ['2002:101:101:2::9', '2606:4700:1:3::9', '::ffff:1.1.1.1']) assert.ok(!isLocal(ip), ip)
+})
+
 test('web requests explain that a local address was refused', async () => {
   await assert.rejects(fetch(`http://${base}/`), /local address/)
   await assert.rejects(fetch(`http://localhost:${base.split(':')[1]}/`), /local address/)

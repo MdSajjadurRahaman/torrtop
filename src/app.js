@@ -10,7 +10,7 @@ import { ADVICE, limitText, readLimit, savedLimits } from './limits.js'
 import { notification, title, TITLE } from './notify.js'
 import { openCommand, playable, playerFor } from './player.js'
 import { folderProblem, freeSpace, revealCommand } from './system.js'
-import { THEME_NAMES } from './theme.js'
+import { THEME_NAMES, THEMES, firstTheme } from './theme.js'
 import { render } from './view.js'
 
 const ENTER = TITLE.save + '\x1b[?1049h\x1b[?25l\x1b[?2004h'
@@ -26,7 +26,7 @@ export class App {
     this.settingsFile = settingsFile
     this.inbox = inbox
     this.ui = {
-      theme: THEME_NAMES[0], time: 0, entries: engine.entries, dir: engine.dir, index: 0, top: 0,
+      theme: firstTheme(), time: 0, entries: engine.entries, dir: engine.dir, index: 0, top: 0,
       limits: engine.limits, filter: '', typing: false,
       details: false, modal: null, toast: null, history: [], pieces: e => this.pieces(e)
     }
@@ -266,7 +266,7 @@ export class App {
       case 'a': this.ui.modal = { type: 'add', text: '' }; return
       case 't': {
         this.ui.theme = THEME_NAMES[(THEME_NAMES.indexOf(this.ui.theme) + 1) % THEME_NAMES.length]
-        this.say(`Colours: ${this.ui.theme}`)
+        this.say(`Colours: ${this.ui.theme}${THEMES[this.ui.theme].light ? ', for a light background' : ''}`)
         this.saveSettings()
         return
       }

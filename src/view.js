@@ -3,7 +3,7 @@ import { effective, SLOW } from './limits.js'
 import { playable } from './player.js'
 import { fileManager, shortPath } from './system.js'
 import {
-  BAD, DIM, FAINT, GOOD, RESET, TEXT, THEMES, bg, bold, fg, gradient, gradientText, mix, paint, wave
+  BAD, DIM, EMPTY, FAINT, GOOD, QUIET, RESET, TEXT, THEMES, TRACK, bg, bold, fg, gradient, gradientText, mix, paint, useTheme, wave
 } from './theme.js'
 
 const LOGO = [
@@ -57,9 +57,10 @@ const sides = (left, right, w) => {
 const center = (line, w) => ' '.repeat(Math.max(0, Math.floor((w - width(line)) / 2))) + line
 
 export function bar (theme, fraction, w, { time = 0, live = false, color } = {}) {
+  useTheme(theme)
   const eighths = Math.round(Math.min(1, Math.max(0, fraction)) * w * 8)
   const full = Math.floor(eighths / 8)
-  const track = bg([38, 42, 54])
+  const track = bg(TRACK)
   let out = track
   for (let i = 0; i < w; i++) {
     if (i > full || (i === full && eighths % 8 === 0)) { out += ' '; continue }
@@ -76,6 +77,7 @@ export function bar (theme, fraction, w, { time = 0, live = false, color } = {})
 
 // Filled area chart in braille: two samples per column, four levels per row.
 export function graph (theme, samples, w, h) {
+  useTheme(theme)
   const points = samples.slice(-w * 2)
   const padded = [...Array(w * 2 - points.length).fill(0), ...points]
   const peak = Math.max(...padded, 1)
@@ -100,6 +102,7 @@ export function graph (theme, samples, w, h) {
 
 // Every cell is a slice of the torrent; brightness is how much of it we have.
 export function pieceMap (theme, has, count, w, h) {
+  useTheme(theme)
   const cells = w * h * 2
   const level = i => {
     const from = Math.floor(i * count / cells)
@@ -108,7 +111,7 @@ export function pieceMap (theme, has, count, w, h) {
     for (let p = from; p < to; p++) if (has(p)) n++
     return n / (to - from)
   }
-  const color = i => mix([34, 38, 50], gradient(theme, i % w / w), level(i))
+  const color = i => mix(EMPTY, gradient(theme, i % w / w), level(i))
   return Array.from({ length: h }, (_, row) => {
     let out = ''
     for (let x = 0; x < w; x++) {
@@ -170,7 +173,7 @@ function card (ui, e, selected, w) {
   const fraction = ['done', 'seeding'].includes(e.status) ? 1 : e.size ? e.got / e.size : 0
   const percent = e.files.length ? `${Math.floor(fraction * 1000) / 10}%` : ''
   const name = truncate(clean(e.name), inner - 8)
-  const color = e.status === 'error' ? BAD : ['paused', 'queued'].includes(e.status) ? [96, 104, 122] : undefined
+  const color = e.status === 'error' ? BAD : ['paused', 'queued'].includes(e.status) ? QUIET : undefined
   return [
     `${edge} ${sides(selected ? bold(TEXT, name) : paint(mix(TEXT, DIM, 0.4), name), bold(selected ? TEXT : DIM, percent), inner)}`,
     `${edge} ${bar(ui.theme, fraction, inner, { time: ui.time, live: e.status === 'downloading' && e.down > 0, color })}`,
@@ -402,6 +405,7 @@ function modalBox (ui, w, h) {
 
 /** Draws the whole screen: returns exactly h lines, each w columns wide. */
 export function render (ui, w, h) {
+  useTheme(ui.theme)
   if (w < 50 || h < 14) {
     return Array.from({ length: h }, (_, i) => fit(i === 0 ? 'Please make the window a little bigger.' : '', w))
   }

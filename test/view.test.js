@@ -5,6 +5,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { width } from '../src/format.js'
 import { render } from '../src/view.js'
+import * as theme from '../src/theme.js'
 
 const entry = (status, extra = {}) => ({
   name: '映画 \x1b[2J' + 'long name '.repeat(20), status, dir: '/tmp/x', size: 1e9, got: 4e8, down: 2e6, up: 1e5,
@@ -22,11 +23,11 @@ test('every screen fills the window exactly, at any size', () => {
   const modals = [null, { type: 'add', text: 'magnet:?'.repeat(40) }, { type: 'files', entry: entries[0], rows, index: 35 },
     { type: 'remove', entry: entries[0], index: 1 }, { type: 'help' }, { type: 'why', entry: { ...entries[0], why, facts } }, limits, { type: 'quit', watching: true }, { type: 'play', entry: entry('downloading'), rows: entry('x').files.map((file, i) => ({ file, i })), index: 35 }]
   for (const [w, h] of [[30, 8], [50, 14], [80, 24], [140, 45], [250, 70]]) {
-    for (const list of [[], entries]) {
+    for (const [list, theme] of [[[], 'aurora'], [entries, 'aurora'], [entries, 'dawn']]) {
       for (const details of [false, true]) {
         for (const modal of modals) {
           for (const index of [0, 8]) {
-            const ui = { theme: 'aurora', time: 3.3, entries: list, dir: '/tmp', index: list.length ? index : 0, top: 0, details, modal, toast: null, history: [1, 5, 3], pieces: () => ({ count: 100, has: i => i < 40 }) }
+            const ui = { theme, time: 3.3, entries: list, dir: '/tmp', index: list.length ? index : 0, top: 0, details, modal, toast: null, history: [1, 5, 3], pieces: () => ({ count: 100, has: i => i < 40 }) }
             const lines = render(ui, w, h)
             assert.equal(lines.length, h)
             for (const l of lines) {
@@ -221,4 +222,20 @@ test('folders below the user folder are shown with ~', () => {
     assert.ok(text.includes(short), text)
     assert.ok(!text.includes(os.homedir()), text)
   }
+})
+
+test('a light theme draws dark text and a light track for the bars', t => {
+  const codes = name => {
+    theme.useTheme(name)
+    return { text: theme.fg(theme.TEXT), track: theme.bg(theme.TRACK) }
+  }
+  const dark = codes('aurora')
+  const light = codes('paper')
+  if (!dark.text) return t.skip('NO_COLOR is set')
+  const drawn = render({
+    theme: 'paper', time: 1, entries: [entry('downloading', { name: 'first' })], dir: '/tmp', index: 0, top: 0,
+    details: false, modal: null, toast: null, history: [1, 5, 3], pieces: () => ({ count: 100, has: i => i < 40 })
+  }, 80, 24).join('\n')
+  assert.ok(drawn.includes(light.text) && drawn.includes(light.track))
+  assert.ok(!drawn.includes(dark.text) && !drawn.includes(dark.track))
 })

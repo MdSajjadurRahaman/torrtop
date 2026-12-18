@@ -1,0 +1,304 @@
+import { bytes, clean, duration, pad, padStart, speed, truncate, width } from './format.js'
+import {
+  BAD, DIM, FAINT, GOOD, RESET, TEXT, THEMES, bg, bold, fg, gradient, gradientText, mix, paint, wave
+} from './theme.js'
+
+const LOGO = [
+  '████████╗ ██████╗ ██████╗ ██████╗ ███████╗███╗   ██╗████████╗',
+  '╚══██╔══╝██╔═══██╗██╔══██╗██╔══██╗██╔════╝████╗  ██║╚══██╔══╝',
+  '   ██║   ██║   ██║██████╔╝██████╔╝█████╗  ██╔██╗ ██║   ██║   ',
+  '   ██║   ██║   ██║██╔══██╗██╔══██╗██╔══╝  ██║╚██╗██║   ██║   ',
+  '   ██║   ╚██████╔╝██║  ██║██║  ██║███████╗██║ ╚████║   ██║   ',
+  '   ╚═╝    ╚═════╝ ╚═╝  ╚═╝╚═╝  ╚═╝╚══════╝╚═╝  ╚═══╝   ╚═╝   '
+]
+const SPINNER = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
+const EIGHTHS = ['', '▏', '▎', '▍', '▌', '▋', '▊', '▉']
+
+export const HELP = [
+  ['a', 'Add a magnet link, .torrent file or web address'],
+  ['paste / drop', 'Pasting a link or dropping a file adds it directly'],
+  ['up / down', 'Move through the list'],
+  ['enter', 'Show or hide details'],
+  ['p, space', 'Pause or resume'],
+  ['f', 'Choose which files to download'],
+  ['s', 'Keep sharing after it finishes, on or off'],
+  ['o', 'Show the files in Finder'],
+  ['r', 'Remove from the list'],
+  ['t', 'Change colours'],
+  ['q', 'Save and quit']
+]
+
+// Cuts or pads a coloured line to exactly w columns.
+export function fit (line, w) {
+  const have = width(line)
+  if (have <= w) return line + ' '.repeat(w - have)
+  let out = ''
+  let used = 0
+  for (const [part] of line.matchAll(/\x1b\[[0-9;]*m|[^\x1b]+/g)) {
+    if (part[0] === '\x1b') { out += part; continue }
+    const piece = width(part) + used > w ? truncate(part, w - used) : part
+    out += piece
+    used += width(piece)
+  }
+  return out + RESET + ' '.repeat(Math.max(0, w - used))
+}
+
+const sides = (left, right, w) => {
+  const room = w - width(right)
+  return fit(left, Math.max(0, room - 1)) + ' ' + right
+}
+const center = (line, w) => ' '.repeat(Math.max(0, Math.floor((w - width(line)) / 2))) + line
+
+export function bar (theme, fraction, w, { time = 0, live = false, color } = {}) {
+  const eighths = Math.round(Math.min(1, Math.max(0, fraction)) * w * 8)
+  const full = Math.floor(eighths / 8)
+  const track = bg([38, 42, 54])
+  let out = track
+  for (let i = 0; i < w; i++) {
+    if (i > full || (i === full && eighths % 8 === 0)) { out += ' '; continue }
+    let c = color ?? gradient(theme, i / w)
+    if (live) {
+      // A soft highlight that sweeps along the filled part.
+      const glow = Math.max(0, 1 - Math.abs(i - (time * 28) % (w + 24) + 12) / 7)
+      c = mix(c, [255, 255, 255], glow * 0.55)
+    }
+    out += fg(c) + (i < full ? '█' : EIGHTHS[eighths % 8])
+  }
+  return out + RESET
+}
+
+// Filled area chart in braille: two samples per column, four levels per row.
+export function graph (theme, samples, w, h) {
+  const points = samples.slice(-w * 2)
+  const padded = [...Array(w * 2 - points.length).fill(0), ...points]
+  const peak = Math.max(...padded, 1)
+  const heights = padded.map(v => v > 0 ? Math.max(1, Math.round(v / peak * h * 4)) : 0)
+  const left = [0x40, 0x04, 0x02, 0x01]
+  const right = [0x80, 0x20, 0x10, 0x08]
+  return Array.from({ length: h }, (_, row) => {
+    const base = (h - 1 - row) * 4
+    let out = ''
+    for (let x = 0; x < w; x++) {
+      let dots = 0
+      for (let d = 0; d < 4; d++) {
+        if (heights[x * 2] > base + d) dots |= left[d]
+        if (heights[x * 2 + 1] > base + d) dots |= right[d]
+      }
+      if (!dots && row === h - 1) out += fg(FAINT) + '⣀'
+      else out += dots ? fg(gradient(theme, (h - row) / h)) + String.fromCharCode(0x2800 + dots) : ' '
+    }
+    return out + RESET
+  })
+}
+
+// Every cell is a slice of the torrent; brightness is how much of it we have.
+export function pieceMap (theme, has, count, w, h) {
+  const cells = w * h * 2
+  const level = i => {
+    const from = Math.floor(i * count / cells)
+    const to = Math.max(from + 1, Math.floor((i + 1) * count / cells))
+    let n = 0
+    for (let p = from; p < to; p++) if (has(p)) n++
+    return n / (to - from)
+  }
+  const color = i => mix([34, 38, 50], gradient(theme, i % w / w), level(i))
+  return Array.from({ length: h }, (_, row) => {
+    let out = ''
+    for (let x = 0; x < w; x++) {
+      out += fg(color(row * 2 * w + x)) + bg(color((row * 2 + 1) * w + x)) + '▀'
+    }
+    return out + RESET
+  })
+}
+
+const LABEL = {
+  metadata: 'Finding torrent details',
+  choosing: 'Waiting for you to choose files',
+  queued: 'Waiting in line',
+  checking: 'Checking files on disk',
+  downloading: 'Downloading',
+  paused: 'Paused',
+  done: 'Finished',
+  seeding: 'Finished, sharing',
+  error: 'Stopped'
+}
+
+function statusLine (ui, e) {
+  const sep = paint(FAINT, '  ·  ')
+  const d = text => paint(DIM, text)
+  const amount = `${bytes(e.got)} of ${bytes(e.size)}`
+  const peers = `${e.numPeers ?? 0} ${e.numPeers === 1 ? 'peer' : 'peers'}`
+  const spin = paint(wave(ui.theme, ui.time), SPINNER[Math.floor(ui.time * 10) % SPINNER.length])
+  switch (e.status) {
+    case 'metadata': return `${spin} ${d(LABEL.metadata)}${sep}${d(peers)}`
+    case 'checking': return `${spin} ${d(LABEL.checking)}`
+    case 'choosing': return paint(gradient(ui.theme, 0.5), LABEL.choosing) + d('  (press enter)')
+    case 'downloading':
+      if (!e.down && !e.numPeers) return `${spin} ${d('Looking for peers')}${sep}${d(amount)}`
+      return [
+        bold(gradient(ui.theme, 0.2), `↓ ${speed(e.down)}`), paint(THEMES[ui.theme].up, `↑ ${speed(e.up)}`),
+        d(amount), d(peers), d(e.eta === Infinity ? 'stalled' : `${duration(e.eta)} left`)
+      ].join(sep)
+    case 'seeding': return [paint(GOOD, LABEL.seeding), paint(THEMES[ui.theme].up, `↑ ${speed(e.up)}`),
+      d(`${bytes(e.uploaded)} shared`), d(peers)].join(sep)
+    case 'done': return paint(GOOD, LABEL.done) + sep + d(bytes(e.size))
+    case 'error': return paint(BAD, `${LABEL.error}: ${clean(e.error ?? 'unknown problem')}`)
+    default: return d(LABEL[e.status]) + sep + d(amount)
+  }
+}
+
+function card (ui, e, selected, w) {
+  const edge = selected ? paint(wave(ui.theme, ui.time * 0.4), '▌') : ' '
+  const inner = w - 4
+  const fraction = ['done', 'seeding'].includes(e.status) ? 1 : e.size ? e.got / e.size : 0
+  const percent = e.files.length ? `${Math.floor(fraction * 1000) / 10}%` : ''
+  const name = truncate(clean(e.name), inner - 8)
+  const color = e.status === 'error' ? BAD : ['paused', 'queued'].includes(e.status) ? [96, 104, 122] : undefined
+  return [
+    `${edge} ${sides(selected ? bold(TEXT, name) : paint(mix(TEXT, DIM, 0.4), name), bold(selected ? TEXT : DIM, percent), inner)}`,
+    `${edge} ${bar(ui.theme, fraction, inner, { time: ui.time, live: e.status === 'downloading' && e.down > 0, color })}`,
+    `${edge} ${fit(statusLine(ui, e), inner)}`,
+    ''
+  ]
+}
+
+function details (ui, e, w, h) {
+  const inner = w - 4
+  const lines = [paint(FAINT, '─'.repeat(inner))]
+  const label = (k, v) => `${paint(DIM, pad(k, 10))}${paint(TEXT, truncate(clean(v), inner - 10))}`
+  lines.push(label('Saved in', e.dir))
+  lines.push(label('Sharing', `${bytes(e.uploaded)} uploaded, ${e.share ? 'keeps sharing when finished' : 'stops when finished'}`))
+  const map = ui.pieces(e)
+  const mapRows = Math.min(4, Math.max(0, h - 8))
+  if (map && mapRows) {
+    lines.push('', ...pieceMap(ui.theme, map.has, map.count, inner, mapRows))
+  }
+  lines.push('')
+  const files = e.files.filter(f => !f.padding)
+  const room = Math.max(0, h - lines.length)
+  const shown = files.length > room ? room - 1 : files.length
+  for (const f of files.slice(0, Math.max(0, shown))) {
+    const mark = f.done ? paint(GOOD, '✓') : f.selected ? paint(gradient(ui.theme, 0.4), '●') : paint(FAINT, '○')
+    const name = truncate(clean(f.path), inner - 14)
+    lines.push(sides(`${mark} ${paint(f.selected ? TEXT : DIM, name)}`, paint(DIM, f.selected ? bytes(f.length) : 'skipped'), inner))
+  }
+  if (files.length > shown && room > 0) lines.push(paint(DIM, `  and ${files.length - Math.max(0, shown)} more (f to see all)`))
+  return lines.slice(0, h).map(l => `  ${l}`)
+}
+
+function box (ui, title, body, w) {
+  const line = (a, b, c) => paint(gradient(ui.theme, 0.5), a + b + c)
+  const side = paint(gradient(ui.theme, 0.5), '│')
+  const head = ` ${title} `
+  return [
+    paint(gradient(ui.theme, 0.5), '╭─') + gradientText(ui.theme, head) +
+      paint(gradient(ui.theme, 0.5), '─'.repeat(Math.max(0, w - 3 - width(head))) + '╮'),
+    ...['', ...body, ''].map(l => `${side} ${fit(l, w - 4)} ${side}`),
+    line('╰', '─'.repeat(w - 2), '╯')
+  ]
+}
+
+const keys = pairs => pairs.map(([k, v]) => `${bold(TEXT, k)} ${paint(DIM, v)}`).join('   ')
+
+function modalBox (ui, w, h) {
+  const m = ui.modal
+  const bw = Math.min(w - 4, m.type === 'help' ? 72 : 84)
+  const inner = bw - 4
+  if (m.type === 'add') {
+    const cursor = Math.floor(ui.time * 2) % 2 ? paint(gradient(ui.theme, 0.3), '▏') : ' '
+    let shown = clean(m.text)
+    while (width(shown) > inner - 4) shown = shown.slice(Math.max(1, width(shown) - inner + 4))
+    return box(ui, 'Add a torrent', [
+      paint(DIM, 'Paste a magnet link or web address, or drop a .torrent file here.'), '',
+      `${paint(gradient(ui.theme, 0.3), '›')} ${paint(TEXT, shown)}${cursor}`, '',
+      m.error ? paint(BAD, truncate(clean(m.error), inner)) : m.busy ? paint(DIM, 'Reading it...') : '', '',
+      keys([['enter', 'add'], ['esc', 'cancel']])
+    ], bw)
+  }
+  if (m.type === 'files') {
+    const room = Math.max(1, Math.min(m.rows.length, h - 12))
+    m.top = Math.min(Math.max(m.top ?? 0, m.index - room + 1), m.index)
+    const rows = m.rows.slice(m.top, m.top + room).map((r, i) => {
+      const here = m.top + i === m.index
+      const mark = r.on ? paint(gradient(ui.theme, 0.3), '[x]') : paint(DIM, '[ ]')
+      const name = truncate(clean(r.file.path), inner - 16)
+      return sides(`${here ? bold(wave(ui.theme, ui.time * 0.5), '›') : ' '} ${mark} ${here ? bold(TEXT, name) : paint(r.on ? TEXT : DIM, name)}`,
+        paint(DIM, padStart(bytes(r.file.length), 8)), inner)
+    })
+    const on = m.rows.filter(r => r.on)
+    return box(ui, 'Choose files', [
+      bold(TEXT, truncate(clean(m.entry.name), inner)), '', ...rows, '',
+      sides(paint(DIM, `${on.length} of ${m.rows.length} files`), bold(TEXT, bytes(on.reduce((n, r) => n + r.file.length, 0))), inner),
+      m.error ? paint(BAD, m.error) : '',
+      keys([['space', 'tick'], ['a', 'all or none'], ['enter', 'download'], ['esc', 'later']])
+    ], bw)
+  }
+  if (m.type === 'remove') {
+    const options = ['Remove from the list, keep the files', 'Remove and permanently delete the files', 'Cancel']
+    return box(ui, 'Remove torrent', [
+      bold(TEXT, truncate(clean(m.entry.name), inner)), '',
+      ...options.map((o, i) => m.index === i ? bold(i === 1 ? BAD : TEXT, `› ${o}`) : paint(DIM, `  ${o}`)), '',
+      keys([['up/down', 'move'], ['enter', 'confirm'], ['esc', 'cancel']])
+    ], bw)
+  }
+  return box(ui, 'Keys', [
+    ...HELP.map(([k, v]) => `${bold(gradient(ui.theme, 0.3), pad(k, 15))}${paint(TEXT, v)}`), '', keys([['esc', 'close']])
+  ], bw)
+}
+
+/** Draws the whole screen: returns exactly h lines, each w columns wide. */
+export function render (ui, w, h) {
+  if (w < 50 || h < 14) {
+    return Array.from({ length: h }, (_, i) => fit(i === 0 ? 'Please make the window a little bigger.' : '', w))
+  }
+  const entries = ui.entries
+  const inner = w - 4
+  const down = entries.reduce((n, e) => n + e.down, 0)
+  const up = entries.reduce((n, e) => n + e.up, 0)
+
+  const head = ['', `  ${sides(gradientText(ui.theme, '▰▰▱ TORRENT', i => i / 11 + ui.time * 0.15),
+    `${bold(gradient(ui.theme, 0.2), `↓ ${speed(down)}`)}   ${paint(THEMES[ui.theme].up, `↑ ${speed(up)}`)}`, inner)}`, '']
+  const foot = ['', `  ${ui.toast
+    ? paint(ui.toast.bad ? BAD : GOOD, truncate(clean(ui.toast.text), inner))
+    : keys(entries.length
+      ? [['a', 'add'], ['p', ['paused', 'error'].includes(entries[ui.index].status) ? 'resume' : 'pause'], ['enter', 'details'], ['f', 'files'], ['r', 'remove'], ['?', 'help'], ['q', 'quit']]
+      : [['a', 'add'], ['t', 'colours'], ['?', 'help'], ['q', 'quit']])}`]
+  const room = h - head.length - foot.length
+  let body = []
+
+  if (!entries.length) {
+    const art = w >= 70
+      ? LOGO.map((l, y) => center(gradientText(ui.theme, l, x => x / 45 + y / 12 - ui.time * 0.35), w))
+      : [center(gradientText(ui.theme, 'T O R R E N T', i => i / 13 - ui.time * 0.35), w)]
+    const block = [...art, '', center(paint(TEXT, 'Paste a magnet link, or drop a .torrent file here'), w), '',
+      center(paint(DIM, truncate(`Files are saved in ${clean(ui.dir)}`, inner)), w)]
+    body = [...Array(Math.max(0, Math.floor((room - block.length) / 2))).fill(''), ...block]
+  } else {
+    if (room >= 18) {
+      const gh = room >= 30 ? 6 : 4
+      body.push(...graph(ui.theme, ui.history, inner, gh).map(l => `  ${l}`))
+      const peak = Math.max(0, ...ui.history.slice(-inner * 2))
+      body.push(`  ${sides('', paint(DIM, `peak ${speed(peak)}`), inner)}`, '')
+    }
+    const left = room - body.length
+    const detailRows = ui.details ? Math.max(6, left - Math.min(entries.length, 2) * 4) : 0
+    const fitCards = Math.max(1, Math.floor((left - detailRows + 1) / 4))
+    ui.top = Math.max(0, Math.min(Math.max(ui.top, ui.index - fitCards + 1), ui.index, entries.length - fitCards))
+    const cards = entries.slice(ui.top, ui.top + fitCards).flatMap((e, i) => card(ui, e, ui.top + i === ui.index, w))
+    body.push(...cards)
+    const hidden = entries.length - ui.top - fitCards
+    if (ui.details) body.push(...details(ui, entries[ui.index], w, room - body.length))
+    else if (hidden > 0 && body.length) body[body.length - 1] = `  ${paint(DIM, `${hidden} more below`)}`
+  }
+  body = body.slice(0, room)
+  while (body.length < room) body.push('')
+
+  if (ui.modal) {
+    const lines = modalBox(ui, w, h)
+    const at = Math.max(0, Math.floor((room - lines.length) / 2))
+    if (entries.length) body = body.map(() => '')
+    else body = body.map((l, i) => i >= at - 1 && i <= at + lines.length ? '' : l)
+    lines.forEach((l, i) => { if (at + i < room) body[at + i] = center(l, w) })
+  }
+  return [...head, ...body, ...foot].slice(0, h).map(l => fit(l, w))
+}

@@ -1,0 +1,25 @@
+{
+  "name": "torrent-tui",
+  "version": "0.1.0",
+  "description": "A good-looking torrent downloader for the terminal",
+  "type": "module",
+  "private": true,
+  "bin": {
+    "torrent": "src/cli.js"
+  },
+  "scripts": {
+    "start": "node src/cli.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "filename-reserved-regex": "^4.1.0",
+    "parse-torrent": "^11.0.24",
+    "webtorrent": "^3.0.21"
+  },
+  "overrides": {
+    "webrtc-polyfill": "file:./stubs/webrtc-polyfill"
+  }
+}

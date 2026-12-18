@@ -1,0 +1,167 @@
+import { test, before, after } from 'node:test'
+import assert from 'node:assert/strict'
+import { randomBytes } from 'node:crypto'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import WebTorrent from 'webtorrent'
+import { toTorrentFile } from 'parse-torrent'
+import { Engine, normalizeInput } from '../src/engine.js'
+
+// Everything here stays on this machine: no DHT, trackers or router mapping.
+const offline = { dht: false, tracker: false, lsd: false, utPex: false, natUpnp: false, natPmp: false, utp: false }
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'torrent-tui-'))
+const data = { 'a.bin': randomBytes(3_000_000), 'sub/b.bin': randomBytes(2_000_000), 'c.txt': Buffer.from('hello') }
+let seeder, seed, torrentPath, magnet, peer
+
+before(async () => {
+  const src = path.join(tmp, 'src', 'demo')
+  for (const [name, buf] of Object.entries(data)) {
+    fs.mkdirSync(path.dirname(path.join(src, name)), { recursive: true })
+    fs.writeFileSync(path.join(src, name), buf)
+  }
+  seeder = new WebTorrent(offline)
+  seed = await new Promise(resolve => seeder.seed(src, { announce: [], pieceLength: 32768 }, resolve))
+  peer = `127.0.0.1:${seeder.torrentPort}`
+  torrentPath = path.join(tmp, 'demo.torrent')
+  fs.writeFileSync(torrentPath, seed.torrentFile)
+  magnet = `magnet:?xt=urn:btih:${seed.infoHash}&dn=demo&x.pe=${peer}`
+})
+after(async () => {
+  await new Promise(resolve => seeder.destroy(resolve))
+  fs.rmSync(tmp, { recursive: true, force: true })
+})
+
+let n = 0
+function setup (t, opts = {}) {
+  const root = path.join(tmp, `run${n++}`)
+  const make = (extra = {}) => {
+    const engine = new Engine({ home: path.join(root, 'home'), dir: path.join(root, 'out'), client: offline, ...opts, ...extra })
+    t.after(() => engine.close())
+    return engine
+  }
+  return { make, out: path.join(root, 'out') }
+}
+function until (engine, check, ms = 15_000) {
+  return new Promise((resolve, reject) => {
+    const end = Date.now() + ms
+    const timer = setInterval(() => {
+      if (check()) { clearInterval(timer); resolve() } else if (Date.now() > end) {
+        clearInterval(timer)
+        reject(new Error('timed out: ' + JSON.stringify(engine.entries.map(e => [e.name, e.status, e.error]))))
+      }
+    }, 20)
+  })
+}
+const same = (out, name) => assert.ok(fs.readFileSync(path.join(out, 'demo', name)).equals(data[name]), name)
+
+test('downloads everything from a magnet link, intact', async t => {
+  const { make, out } = setup(t)
+  const engine = make()
+  const e = await engine.add(magnet, { all: true })
+  await until(engine, () => e.status === 'done')
+  for (const name of Object.keys(data)) same(out, name)
+  assert.equal(e.torrent, null, 'stops sharing when finished')
+  await assert.rejects(engine.add(magnet), /Already in your list/)
+})
+
+test('downloads only the chosen files', async t => {
+  const { make, out } = setup(t)
+  const engine = make()
+  const e = await engine.add(torrentPath)
+  assert.equal(e.status, 'choosing')
+  await assert.rejects(engine.choose(e, e.files.map(() => false)), /at least one/)
+  const want = e.files.map(f => f.path.endsWith('b.bin'))
+  e.peers = [peer]
+  await engine.choose(e, want)
+  await until(engine, () => e.status === 'done')
+  same(out, 'sub/b.bin')
+  const a = path.join(out, 'demo', 'a.bin')
+  assert.ok(!fs.existsSync(a) || !fs.readFileSync(a).equals(data['a.bin']))
+})
+
+test('pauses, survives a restart and resumes where it stopped', async t => {
+  const { make, out } = setup(t)
+  const first = make({ down: 1_500_000 })
+  const e = await first.add(torrentPath)
+  e.peers = [peer]
+  await first.choose(e, e.files.map(() => true))
+  await until(first, () => e.torrent?.ready && e.torrent.downloaded > 700_000)
+  await first.pause(e)
+  assert.equal(e.status, 'paused')
+  assert.ok(e.got > 0 && e.got < e.size)
+  await first.close()
+
+  const second = make()
+  const r = second.entries[0]
+  assert.equal(r.status, 'paused')
+  r.peers = [peer]
+  second.resume(r)
+  const t2 = r.torrent
+  await until(second, () => r.status === 'done')
+  assert.ok(t2.received < 5_000_000 - 400_000, `downloaded ${t2.received} again`)
+  for (const name of Object.keys(data)) same(out, name)
+})
+
+test('queues beyond the limit', async t => {
+  const { make } = setup(t, { max: 1 })
+  const engine = make()
+  const a = await engine.add(torrentPath, { all: true })
+  const other = toTorrentFile({ ...seed, info: { ...seed.info, name: Buffer.from('other') }, files: undefined })
+  const p = path.join(tmp, 'other.torrent')
+  fs.writeFileSync(p, other)
+  const b = await engine.add(p, { all: true })
+  assert.deepEqual([a.status, b.status], ['checking', 'queued'])
+  await engine.pause(a)
+  assert.equal(b.status, 'checking')
+})
+
+test('never overwrites an unrelated file with the same name', async t => {
+  const { make, out } = setup(t)
+  fs.mkdirSync(path.join(out, 'demo'), { recursive: true })
+  fs.writeFileSync(path.join(out, 'demo', 'a.bin'), 'mine')
+  const engine = make()
+  const e = await engine.add(magnet, { all: true })
+  // Peers found with the magnet are used once, so offer ours again after the move.
+  const timer = setInterval(() => { if (e.dir !== out) e.torrent?.addPeer(peer) }, 50)
+  t.after(() => clearInterval(timer))
+  await until(engine, () => e.status === 'done')
+  assert.equal(fs.readFileSync(path.join(out, 'demo', 'a.bin'), 'utf8'), 'mine')
+  same(e.dir, 'a.bin')
+})
+
+test('removing keeps files unless asked, and only deletes its own', async t => {
+  const { make, out } = setup(t)
+  const engine = make()
+  let e = await engine.add(magnet, { all: true })
+  await until(engine, () => e.status === 'done')
+  await engine.remove(e)
+  same(out, 'a.bin')
+  e = await engine.add(torrentPath, { all: true })
+  await until(engine, () => e.status === 'done') // found on disk, no peers needed
+  fs.writeFileSync(path.join(out, 'demo', 'notes.txt'), 'keep')
+  await engine.remove(e, { deleteFiles: true })
+  assert.deepEqual(fs.readdirSync(path.join(out, 'demo')), ['notes.txt'])
+})
+
+test('keeps hostile paths inside the download folder', async t => {
+  const { make, out } = setup(t)
+  const engine = make()
+  const file = { length: 5, path: [Buffer.from('..'), Buffer.from('..'), Buffer.from('..'), Buffer.from('evil')] }
+  const info = { name: Buffer.from('x'), 'piece length': 16384, pieces: Buffer.alloc(20), files: [file] }
+  const p = path.join(tmp, 'evil.torrent')
+  fs.writeFileSync(p, toTorrentFile({ info }))
+  const e = await engine.add(p)
+  assert.ok(engine.diskPath(e, e.files[0]).startsWith(out + path.sep))
+})
+
+test('explains bad input', async t => {
+  const engine = setup(t).make()
+  await assert.rejects(engine.add('magnet:?xt=nope'), /not valid/)
+  await assert.rejects(engine.add('/no/such.torrent'), /not found/)
+  const p = path.join(tmp, 'junk.torrent')
+  fs.writeFileSync(p, 'junk')
+  await assert.rejects(engine.add(p), /not a valid/)
+  assert.equal(normalizeInput("'/tmp/a b.torrent' "), '/tmp/a b.torrent')
+  assert.equal(normalizeInput('/tmp/a\\ b\\(1\\).torrent'), '/tmp/a b(1).torrent')
+})

@@ -1,0 +1,474 @@
+import { EventEmitter } from 'node:events'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import WebTorrent from 'webtorrent'
+import parseTorrent, { toTorrentFile } from 'parse-torrent'
+import reservedRegex from 'filename-reserved-regex'
+
+const MAX_TORRENT_FILE = 50e6
+const isPadding = p => /(^|\/)\.pad\//.test(p) || /_____padding_file_/.test(p)
+
+// Turns what a person types, pastes or drags in into something readable:
+// quotes and the backslash escapes that Terminal adds to dropped files go away.
+export function normalizeInput (text) {
+  let s = String(text).trim()
+  if (/^(['"]).*\1$/s.test(s)) s = s.slice(1, -1)
+  if (/^(magnet:|https?:)/i.test(s)) return s
+  if (/^file:\/\//i.test(s)) return fileURLToPath(s)
+  if (!fs.existsSync(s)) s = s.replace(/\\(.)/g, '$1')
+  if (s === '~' || s.startsWith('~/')) s = path.join(os.homedir(), s.slice(1))
+  return s
+}
+
+async function load (text) {
+  const input = normalizeInput(text)
+  if (!input) throw new Error('Nothing to add')
+  if (/^magnet:/i.test(input)) {
+    try { return { parsed: await parseTorrent(input), magnet: input } } catch {
+      throw new Error('That magnet link is not valid')
+    }
+  }
+  let buf
+  if (/^https?:/i.test(input)) {
+    let res
+    try { res = await fetch(input, { signal: AbortSignal.timeout(30_000) }) } catch (err) {
+      throw new Error(`Could not reach that address (${err.cause?.code ?? err.name})`)
+    }
+    if (!res.ok) throw new Error(`The server answered ${res.status} for that link`)
+    const chunks = []
+    let size = 0
+    for await (const chunk of res.body) {
+      size += chunk.length
+      if (size > MAX_TORRENT_FILE) throw new Error('That link is too big to be a .torrent file')
+      chunks.push(chunk)
+    }
+    buf = Buffer.concat(chunks)
+  } else if (/^([a-f0-9]{40}|[a-z2-7]{32})$/i.test(input) && !fs.existsSync(input)) {
+    return { parsed: await parseTorrent(input), magnet: `magnet:?xt=urn:btih:${input}` }
+  } else {
+    let stat
+    try { stat = fs.statSync(input) } catch { throw new Error(`File not found: ${input}`) }
+    if (!stat.isFile()) throw new Error('That is not a .torrent file')
+    if (stat.size > MAX_TORRENT_FILE) throw new Error('That file is too big to be a .torrent file')
+    buf = fs.readFileSync(input)
+  }
+  try { return { parsed: await parseTorrent(new Uint8Array(buf)) } } catch {
+    throw new Error('That is not a valid .torrent file')
+  }
+}
+
+function writeAtomic (file, data) {
+  const tmp = `${file}.tmp`
+  fs.writeFileSync(tmp, data, { mode: 0o600 })
+  fs.renameSync(tmp, file)
+}
+
+/**
+ * Owns the list of torrents. An entry only has a live WebTorrent object while
+ * it is working; pausing or queueing drops the connections and keeps the
+ * progress on disk, so resuming and restarting are the same operation.
+ *
+ * Entry status: metadata, choosing, queued, checking, downloading, paused,
+ * done, seeding, error.
+ */
+export class Engine extends EventEmitter {
+  constructor ({ home, dir, max = 3, share = false, down = -1, up = -1, client = {} }) {
+    super()
+    this.home = home
+    this.dir = path.resolve(dir)
+    this.max = max
+    this.share = share
+    this.entries = []
+    this.closed = false
+    fs.mkdirSync(home, { recursive: true, mode: 0o700 })
+    this.client = new WebTorrent({ downloadLimit: down, uploadLimit: up, maxConns: 60, ...client })
+    this.client.on('error', err => this.emit('fatal', err))
+    this.restore()
+    this.timer = setInterval(() => this.tick(), 1000)
+  }
+
+  file (entry, ext) { return path.join(this.home, `${entry.hash}.${ext}`) }
+
+  // ---- saved state ----
+
+  restore () {
+    let saved
+    try { saved = JSON.parse(fs.readFileSync(path.join(this.home, 'state.json'), 'utf8')) } catch (err) {
+      if (err.code === 'ENOENT') return
+      // Keep the unreadable list so nothing is lost, and start a new one.
+      fs.renameSync(path.join(this.home, 'state.json'), path.join(this.home, `state.broken-${Date.now()}.json`))
+      return
+    }
+    for (const s of saved.entries) {
+      const entry = this.makeEntry(s)
+      if (entry.files.length && !fs.existsSync(this.file(entry, 'torrent'))) {
+        if (!entry.magnet) continue
+        entry.files = []
+      }
+      this.entries.push(entry)
+    }
+  }
+
+  makeEntry (s) {
+    return {
+      hash: s.hash,
+      magnet: s.magnet ?? null,
+      name: s.name,
+      dir: s.dir ?? this.dir,
+      files: s.files ?? [], // { path, length, selected, padding, done }
+      status: s.status ?? 'queued',
+      autoAll: s.autoAll ?? false,
+      confirmed: s.confirmed ?? false,
+      share: s.share ?? this.share,
+      uploaded: s.uploaded ?? 0,
+      size: s.size ?? 0,
+      got: s.got ?? 0,
+      addedAt: s.addedAt ?? Date.now(),
+      error: s.error ?? null,
+      torrent: null,
+      peers: [],
+      history: [],
+      down: 0,
+      up: 0
+    }
+  }
+
+  save () {
+    const keep = ['hash', 'magnet', 'name', 'dir', 'files', 'status', 'autoAll', 'confirmed',
+      'share', 'uploaded', 'size', 'got', 'addedAt', 'error']
+    const entries = this.entries.map(e => Object.fromEntries(keep.map(k => [k, e[k]])))
+    writeAtomic(path.join(this.home, 'state.json'), JSON.stringify({ version: 1, entries }, null, 1))
+  }
+
+  saveProgress (entry) {
+    if (!entry.torrent?.ready || !entry.dirty) return
+    entry.dirty = false
+    writeAtomic(this.file(entry, 'bits'), entry.torrent.bitfield.buffer)
+  }
+
+  // ---- list operations ----
+
+  /** Picks up everything that was unfinished when the app last closed. */
+  start () {
+    for (const e of this.entries) {
+      if (['checking', 'downloading'].includes(e.status)) e.status = 'queued'
+      if (e.status === 'metadata') this.fetchMetadata(e)
+      if (e.status === 'seeding') this.launch(e)
+    }
+    this.pump()
+  }
+
+  async add (text, { all = false } = {}) {
+    const { parsed, magnet } = await load(text)
+    if (this.closed) return null
+    const existing = this.entries.find(e => e.hash === parsed.infoHash)
+    if (existing) throw new Error(`Already in your list: ${existing.name}`)
+    const entry = this.makeEntry({
+      hash: parsed.infoHash,
+      magnet,
+      name: parsed.name || `Torrent ${parsed.infoHash.slice(0, 8)}`,
+      autoAll: all,
+      status: 'metadata'
+    })
+    if (parsed.files) this.gotMetadata(entry, parsed)
+    this.entries.push(entry)
+    if (entry.status === 'metadata') this.fetchMetadata(entry)
+    this.save()
+    this.pump()
+    return entry
+  }
+
+  fetchMetadata (entry) {
+    entry.status = 'metadata'
+    const t = this.client.add(entry.magnet, { path: entry.dir, deselect: true })
+    entry.torrent = t
+    t.on('warning', () => {})
+    t.on('error', err => this.fail(entry, err))
+    t.on('metadata', () => {
+      if (entry.torrent !== t) return
+      // Remember who answered, so the download does not start from zero.
+      entry.peers = t.wires.filter(w => w.remoteAddress && w.remotePort)
+        .map(w => `${w.remoteAddress.includes(':') ? `[${w.remoteAddress}]` : w.remoteAddress}:${w.remotePort}`)
+      const parsed = { ...pickParsed(t) }
+      entry.torrent = null
+      t.destroy(() => {
+        if (this.closed || !this.entries.includes(entry)) return
+        try { this.gotMetadata(entry, parsed) } catch (err) { return this.fail(entry, err) }
+        this.save()
+        this.pump()
+      })
+    })
+  }
+
+  gotMetadata (entry, parsed) {
+    for (const f of parsed.files) {
+      const full = path.resolve(entry.dir, f.path)
+      if (!full.startsWith(entry.dir + path.sep)) throw new Error('Refused: this torrent tries to write outside the download folder')
+    }
+    writeAtomic(this.file(entry, 'torrent'), toTorrentFile(parsed))
+    fs.rmSync(this.file(entry, 'bits'), { force: true })
+    entry.name = parsed.name
+    entry.files = parsed.files.map(f => {
+      const padding = isPadding(f.path)
+      return { path: f.path, length: f.length, selected: !padding, padding, done: false }
+    })
+    this.measure(entry)
+    if (entry.autoAll || entry.confirmed) {
+      entry.confirmed = true
+      entry.status = 'queued'
+    } else {
+      entry.status = 'choosing'
+      queueMicrotask(() => this.emit('choose', entry))
+    }
+  }
+
+  /** Sets which files to download; `selected` is a list of booleans. */
+  async choose (entry, selected) {
+    if (!selected.some(Boolean)) throw new Error('Pick at least one file')
+    await this.stop(entry)
+    entry.files.forEach((f, i) => { f.selected = !!selected[i] && !f.padding })
+    entry.confirmed = true
+    entry.error = null
+    entry.status = 'queued'
+    this.measure(entry)
+    this.save()
+    this.pump()
+  }
+
+  measure (entry) {
+    entry.size = entry.files.reduce((n, f) => n + (f.selected ? f.length : 0), 0)
+  }
+
+  async pause (entry) {
+    if (['choosing', 'done', 'paused'].includes(entry.status)) return
+    const was = entry.status
+    entry.status = was === 'seeding' ? 'done' : 'paused'
+    if (was === 'seeding') entry.share = false
+    await this.stop(entry)
+    this.save()
+    this.pump()
+  }
+
+  resume (entry) {
+    if (!['paused', 'error'].includes(entry.status)) return
+    entry.error = null
+    if (!entry.files.length) this.fetchMetadata(entry)
+    else if (!entry.confirmed) { entry.status = 'choosing'; this.emit('choose', entry) } else entry.status = 'queued'
+    this.save()
+    this.pump()
+  }
+
+  async toggleShare (entry) {
+    entry.share = !entry.share
+    if (entry.share && entry.status === 'done') this.launch(entry)
+    else if (!entry.share && entry.status === 'seeding') {
+      entry.status = 'done'
+      await this.stop(entry)
+    }
+    this.save()
+  }
+
+  async remove (entry, { deleteFiles = false } = {}) {
+    this.entries = this.entries.filter(e => e !== entry)
+    await this.stop(entry)
+    for (const ext of ['torrent', 'bits']) fs.rmSync(this.file(entry, ext), { force: true })
+    if (deleteFiles) this.deleteFiles(entry)
+    this.save()
+    this.pump()
+  }
+
+  diskPath (entry, file) {
+    const name = path.basename(file.path).replace(reservedRegex(), '')
+    return path.join(entry.dir, path.dirname(file.path), name)
+  }
+
+  deleteFiles (entry) {
+    const folders = new Set()
+    for (const f of entry.files) {
+      const full = this.diskPath(entry, f)
+      if (!full.startsWith(entry.dir + path.sep)) continue
+      fs.rmSync(full, { force: true })
+      for (let d = path.dirname(full); d.startsWith(entry.dir + path.sep); d = path.dirname(d)) folders.add(d)
+    }
+    // Deepest first, and only folders that are now empty: other files stay.
+    for (const d of [...folders].sort((a, b) => b.length - a.length)) {
+      try { fs.rmdirSync(d) } catch {}
+    }
+  }
+
+  // ---- running torrents ----
+
+  get active () {
+    return this.entries.filter(e => e.status === 'checking' || e.status === 'downloading').length
+  }
+
+  pump () {
+    if (this.closed) return
+    for (const e of this.entries) {
+      if (this.active >= this.max) break
+      if (e.status === 'queued' && !e.stopping) this.launch(e)
+    }
+  }
+
+  launch (entry) {
+    const sharing = entry.status === 'done' || entry.status === 'seeding'
+    entry.status = sharing ? 'seeding' : 'checking'
+    let bitfield
+    let meta
+    try {
+      meta = new Uint8Array(fs.readFileSync(this.file(entry, 'torrent')))
+      if (fs.existsSync(this.file(entry, 'bits'))) bitfield = new Uint8Array(fs.readFileSync(this.file(entry, 'bits')))
+      fs.mkdirSync(entry.dir, { recursive: true })
+    } catch (err) { return this.fail(entry, err) }
+
+    const root = path.join(entry.dir, entry.files[0].path.split(path.sep)[0])
+    const occupied = !bitfield && (fs.existsSync(root) || this.entries.some(e => e !== entry && e.files.length &&
+      path.join(e.dir, e.files[0].path.split(path.sep)[0]) === root))
+
+    const t = this.client.add(meta, { path: entry.dir, deselect: true, bitfield, strategy: 'rarest' })
+    entry.torrent = t
+    entry.baseUploaded = entry.uploaded
+    t.on('warning', () => {})
+    t.on('error', err => this.fail(entry, err))
+    t.on('verified', () => { entry.dirty = true })
+    t.on('ready', () => {
+      if (entry.torrent !== t) return
+      // Something else already lives under this name and none of it belongs to
+      // this torrent, so use a separate folder instead of overwriting it.
+      if (occupied && !t.pieces.some((_, i) => t.bitfield.get(i))) {
+        entry.torrent = null
+        entry.dir = path.join(entry.dir, entry.hash.slice(0, 8))
+        entry.status = 'queued'
+        entry.stopping = true
+        t.destroy(() => {
+          entry.stopping = false
+          this.save()
+          this.pump()
+        })
+        return
+      }
+      entry.dirty = true
+      t.files.forEach((f, i) => { if (entry.files[i].selected) f.select() })
+      for (const peer of entry.peers) t.addPeer(peer)
+      entry.peers = []
+      if (!sharing) entry.status = 'downloading'
+      this.checkDone(entry)
+      if (entry.status === 'seeding' && entry.files.some(f => f.selected && !f.done)) {
+        entry.status = 'downloading' // files went missing since it finished
+      }
+      for (const f of t.files) f.on('done', () => queueMicrotask(() => this.checkDone(entry)))
+    })
+  }
+
+  checkDone (entry) {
+    const t = entry.torrent
+    if (!t?.ready) return
+    entry.files.forEach((f, i) => { f.done = hasFile(t, t.files[i]) })
+    if (entry.status !== 'downloading' || entry.files.some(f => f.selected && !f.done)) return
+    for (const f of entry.files) {
+      if (!f.selected || f.length) continue
+      const full = this.diskPath(entry, f)
+      fs.mkdirSync(path.dirname(full), { recursive: true })
+      fs.closeSync(fs.openSync(full, 'a'))
+    }
+    entry.got = entry.size
+    entry.history = []
+    entry.status = entry.share ? 'seeding' : 'done'
+    const finish = entry.share ? Promise.resolve(this.saveProgress(entry)) : this.stop(entry)
+    finish.then(() => {
+      this.save()
+      this.emit('finished', entry)
+      this.pump()
+    })
+  }
+
+  fail (entry, err) {
+    if (!this.entries.includes(entry)) return
+    entry.status = 'error'
+    entry.error = err.code === 'ENOSPC' ? 'The disk is full' : err.code === 'EACCES' || err.code === 'EPERM'
+      ? `No permission to write to ${entry.dir}`
+      : err.message
+    const t = entry.torrent
+    entry.torrent = null
+    if (t && !t.destroyed) t.destroy()
+    entry.down = entry.up = 0
+    this.save()
+    this.pump()
+  }
+
+  async stop (entry) {
+    const t = entry.torrent
+    if (!t) return
+    this.sample(entry)
+    this.saveProgress(entry)
+    entry.torrent = null
+    entry.down = entry.up = 0
+    entry.stopping = true
+    await new Promise(resolve => t.destroyed ? resolve() : t.destroy(resolve))
+    entry.stopping = false
+  }
+
+  sample (entry) {
+    const t = entry.torrent
+    if (!t) return
+    entry.down = entry.status === 'downloading' ? t.downloadSpeed : 0
+    entry.up = t.uploadSpeed
+    entry.numPeers = t.numPeers
+    if (!t.ready || entry.status === 'metadata') return
+    entry.uploaded = (entry.baseUploaded ?? 0) + t.uploaded
+    entry.got = t.files.reduce((n, f, i) => n + (entry.files[i].selected ? f.downloaded : 0), 0)
+  }
+
+  tick () {
+    for (const e of this.entries) {
+      this.sample(e)
+      if (e.status === 'downloading') {
+        e.history.push(e.down)
+        if (e.history.length > 400) e.history.shift()
+      }
+    }
+    this.ticks = (this.ticks ?? 0) + 1
+    if (this.ticks % 10 === 0 && this.entries.some(e => e.torrent)) {
+      for (const e of this.entries) this.saveProgress(e)
+      this.save()
+    }
+  }
+
+  eta (entry) {
+    const recent = entry.history.slice(-10)
+    const avg = recent.reduce((a, b) => a + b, 0) / (recent.length || 1)
+    return avg > 0 ? (entry.size - entry.got) / avg : Infinity
+  }
+
+  async close () {
+    if (this.closed) return
+    this.closed = true
+    clearInterval(this.timer)
+    for (const e of this.entries) { this.sample(e); this.saveProgress(e) }
+    this.save()
+    if (this.client.destroyed) return
+    let timer
+    await Promise.race([
+      new Promise(resolve => this.client.destroy(resolve)),
+      new Promise(resolve => { timer = setTimeout(resolve, 3000) })
+    ])
+    clearTimeout(timer)
+  }
+}
+
+function hasFile (t, f) {
+  if (!f.length) return true
+  for (let i = f._startPiece; i <= f._endPiece; i++) if (!t.bitfield.get(i)) return false
+  return true
+}
+
+function pickParsed (t) {
+  const { info, infoHash, name, announce, urlList, files, created, createdBy, comment } = t
+  return {
+    info, infoHash, name, announce, urlList, created, createdBy, comment,
+    private: t.private,
+    files: files.map(f => ({ path: f.path, length: f.length }))
+  }
+}

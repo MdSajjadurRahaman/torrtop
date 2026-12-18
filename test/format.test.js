@@ -1,0 +1,19 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { bytes, clean, duration, parseSize, truncate, width } from '../src/format.js'
+
+test('sizes and times', () => {
+  assert.equal(bytes(0), '0 B')
+  assert.equal(bytes(999_999), '1.00 MB')
+  assert.equal(bytes(5_800_000_000), '5.80 GB')
+  assert.equal(duration(337), '5m 37s')
+  assert.equal(duration(Infinity), '--')
+  assert.equal(parseSize('1.5M'), 1_500_000)
+  assert.equal(parseSize('fast'), null)
+})
+
+test('names cannot control the terminal and measure correctly', () => {
+  assert.equal(clean('a\x1b[2Jb\x07\u202Ec\n'), 'abc')
+  assert.equal(width('映画'), 4)
+  assert.equal(width(truncate('映画映画', 6)), 5)
+})

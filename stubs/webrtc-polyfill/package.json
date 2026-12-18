@@ -1,0 +1,1 @@
+{ "name": "webrtc-polyfill", "version": "1.2.99", "type": "module", "main": "index.js" }

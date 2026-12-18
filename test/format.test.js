@@ -14,6 +14,8 @@ test('sizes and times', () => {
 
 test('names cannot control the terminal and measure correctly', () => {
   assert.equal(clean('a\x1b[2Jb\x07\u202Ec\n'), 'abc')
+  assert.equal(clean('a\x1b]0;title\x07b\x1b[1;31mc\x1b[0m'), 'abc')
+  assert.equal(width('\x1b[38;2;1;2;3mab\x1b[0m'), 2)
   assert.equal(width('映画'), 4)
   assert.equal(width(truncate('映画映画', 6)), 5)
 })

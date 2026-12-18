@@ -1,6 +1,6 @@
 // Runs the real app in a real terminal. Needs node-pty, which has native parts
 // and is therefore not a dependency: npm install --no-save node-pty
-import { test } from 'node:test'
+import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import fs from 'node:fs'
@@ -13,6 +13,9 @@ const pty = await import('node-pty').catch(err => {
 })
 const cli = path.join(import.meta.dirname, '..', 'src', 'cli.js')
 const link = c => `magnet:?xt=urn:btih:${c.repeat(40)}&dn=${c}-quartz`
+
+// On Windows node-pty keeps this process alive after the terminal has closed.
+after(() => { setTimeout(() => process.exit(), 2000).unref() })
 
 test('starts, takes a typed-in paste and a second copy, and quits', { skip: !pty && 'node-pty is not installed', timeout: 90_000 }, async t => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'torrent-terminal-'))

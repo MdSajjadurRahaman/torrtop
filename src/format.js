@@ -1,5 +1,3 @@
-import { stripVTControlCharacters } from 'node:util'
-
 const UNITS = ['B', 'KB', 'MB', 'GB', 'TB']
 
 export function bytes (n) {
@@ -27,10 +25,15 @@ export function parseSize (text) {
   return Math.round(Number(m[1]) * { '': 1, k: 1e3, m: 1e6, g: 1e9 }[m[2].toLowerCase()])
 }
 
+// Colours, cursor movement, window titles. Node has a function for this, but in
+// Node 22 it can also remove the letter that follows.
+const CODES = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[ -/]*[0-Z\\^-~])/g
+const stripCodes = text => text.replace(CODES, '')
+
 // Torrent names come from strangers: drop anything that could drive the
 // terminal (escape sequences, control characters, text direction overrides).
 export function clean (text) {
-  return stripVTControlCharacters(String(text))
+  return stripCodes(String(text))
     .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g, '')
 }
 
@@ -43,7 +46,7 @@ function charWidth (g) {
 }
 
 export function width (text) {
-  const plain = stripVTControlCharacters(text)
+  const plain = stripCodes(text)
   if (/^[\x20-\x7e\u2500-\u259f\u2800-\u28ff]*$/.test(plain)) return plain.length
   let w = 0
   for (const { segment } of segmenter.segment(plain)) w += charWidth(segment)

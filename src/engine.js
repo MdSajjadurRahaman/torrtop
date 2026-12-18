@@ -431,6 +431,8 @@ export class Engine extends EventEmitter {
       if (!f.selected || f.length) return
       fs.mkdirSync(path.dirname(paths[i]), { recursive: true })
       fs.closeSync(fs.openSync(paths[i], 'a'))
+      // Windows can open a folder this way without complaining.
+      if (!fs.statSync(paths[i]).isFile()) throw new Error(`A folder is in the way of ${path.basename(paths[i])}`)
     })
   }
 

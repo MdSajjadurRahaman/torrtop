@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto'
 import dgram from 'node:dgram'
 import { once } from 'node:events'
 import fs from 'node:fs'
+import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import WebTorrent from 'webtorrent'
@@ -215,10 +216,15 @@ test('reports a problem creating an empty file instead of crashing', async t => 
 })
 
 test('keeps working when its UDP port is taken', async t => {
-  const socket = dgram.createSocket('udp4').bind(0, '0.0.0.0')
+  // Windows reserves some ports for TCP only, so let TCP choose the number.
+  const tcp = net.createServer().listen(0, '0.0.0.0')
+  await once(tcp, 'listening')
+  const { port } = tcp.address()
+  const socket = dgram.createSocket('udp4').bind(port, '0.0.0.0')
   await once(socket, 'listening')
   t.after(() => socket.close())
-  const { make, out } = setup(t, { client: { ...offline, utp: true, torrentPort: socket.address().port } })
+  await new Promise(resolve => tcp.close(resolve))
+  const { make, out } = setup(t, { client: { ...offline, utp: true, torrentPort: port } })
   const engine = make()
   let fatal = null
   engine.on('fatal', err => { fatal = err })

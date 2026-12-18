@@ -9,7 +9,22 @@ for (const [ip, bits] of [
   ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.168.0.0', 16], ['224.0.0.0', 3]
   // 198.18.0.0/15 is left out: some VPN apps answer every name with it.
 ]) local.addSubnet(ip, bits, 'ipv4')
-for (const [ip, bits] of [['::', 127], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8]]) local.addSubnet(ip, bits, 'ipv6')
+for (const [ip, bits] of [
+  ['::', 96], ['64:ff9b:1::', 48], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8]
+]) local.addSubnet(ip, bits, 'ipv6')
+
+// Some IPv6 addresses carry an IPv4 one that the traffic really goes to:
+// ::ffff:a.b.c.d (mapped), 64:ff9b::a.b.c.d (NAT64) and 2002:ab:cd:: (6to4).
+function innerIPv4 (ip) {
+  const [left, right] = new URL(`http://[${ip}]`).hostname.slice(1, -1).split('::')
+    .map(part => part ? part.split(':').map(word => parseInt(word, 16)) : [])
+  const words = right ? [...left, ...Array(8 - left.length - right.length).fill(0), ...right] : left
+  const start = words.slice(0, 6).map(word => word.toString(16)).join(':')
+  let pair
+  if (start === '0:0:0:0:0:ffff' || start === '64:ff9b:0:0:0:0') pair = words.slice(6)
+  else if (words[0] === 0x2002) pair = words.slice(1, 3)
+  return pair?.flatMap(word => [word >> 8, word & 255]).join('.')
+}
 
 /** True for addresses of this computer or of devices on its own network. */
 export function isLocal (address) {
@@ -17,12 +32,8 @@ export function isLocal (address) {
   const family = net.isIP(ip)
   if (!family) return false
   if (family === 6) {
-    // IPv4 addresses can be written inside IPv6 ones: judge the inner address.
-    const inner = /^\[::ffff:([0-9a-f]+):([0-9a-f]+)\]$/.exec(new URL(`http://[${ip}]`).hostname)
-    if (inner) {
-      const [high, low] = [parseInt(inner[1], 16), parseInt(inner[2], 16)]
-      return isLocal([high >> 8, high & 255, low >> 8, low & 255].join('.'))
-    }
+    const inner = innerIPv4(ip)
+    if (inner) return isLocal(inner)
   }
   if (local.check(ip, `ipv${family}`)) return true
   if (family === 4) return false
@@ -52,10 +63,15 @@ export function safeLookup (host, options, callback) {
   })
 }
 
-/** Drops tracker addresses that point straight at a local address. */
+/**
+ * Drops tracker addresses that point straight at a local address. The address
+ * must be read exactly as bittorrent-tracker's parseUrl reads it, including its
+ * case-sensitive "udp:". Otherwise a crafted one could name a public host here
+ * and a local one there.
+ */
 export function publicTrackers (urls) {
   return urls.filter(url => {
-    try { return !isLocal(new URL(url.replace(/^udp:/i, 'http:')).hostname) } catch { return false }
+    try { return !isLocal(new URL(url.replace(/^udp:/, 'http:')).hostname) } catch { return false }
   })
 }
 

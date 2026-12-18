@@ -83,7 +83,11 @@ test('a torrent cannot make the app contact local devices over UDP', async t => 
   t.after(() => socket.close())
   const engine = makeEngine(t, { tracker: {} })
   const { port } = socket.address()
-  const e = await engine.add(await torrentWith({ announce: [`udp://127.0.0.1:${port}/a`, `udp://localhost:${port}/b`] }), { all: true })
+  const e = await engine.add(await torrentWith({ announce: [
+    `udp://127.0.0.1:${port}/a`, `udp://localhost:${port}/b`,
+    // Read as example.com by some URL rules and as 127.0.0.1 by others.
+    `UDP://example.com\\@127.0.0.1:${port}/c`
+  ] }), { all: true })
   await until(() => e.status === 'downloading')
   await new Promise(resolve => setTimeout(resolve, 700))
   assert.equal(packets, 0)
@@ -102,8 +106,10 @@ test('finished files carry the macOS downloaded mark', { skip: process.platform 
 
 test('knows local addresses from public ones', () => {
   for (const ip of ['127.0.0.1', '10.1.2.3', '172.31.0.1', '192.168.0.1', '169.254.169.254', '0.0.0.0', '::1', '[::1]',
-    'fe80::1%en0', 'fd00::1', '::ffff:192.168.0.1']) assert.ok(isLocal(ip), ip)
-  for (const ip of ['1.1.1.1', '172.32.0.1', '192.169.0.1', '2606:4700::1111', '::ffff:1.1.1.1']) assert.ok(!isLocal(ip), ip)
+    'fe80::1%en0', 'fd00::1', '::ffff:192.168.0.1', '::192.168.0.1', '64:ff9b::192.168.0.1', '64:ff9b:1::1.1.1.1',
+    '2002:c0a8:1::1']) assert.ok(isLocal(ip), ip)
+  for (const ip of ['1.1.1.1', '172.32.0.1', '192.169.0.1', '2606:4700::1111', '::ffff:1.1.1.1',
+    '64:ff9b::1.1.1.1', '2002:101:101::1']) assert.ok(!isLocal(ip), ip)
   const ok = ['udp://tracker.example.org:1337/announce', 'https://1.1.1.1/announce']
   assert.deepEqual(publicTrackers([...ok, 'udp://192.168.0.1:80', 'udp://[::1]:80', 'nonsense']), ok)
 })

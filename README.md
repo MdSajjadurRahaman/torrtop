@@ -39,3 +39,7 @@ press `?` in the app for all keys.
 - `stubs/webrtc-polyfill`: switches off browser peers, which need a native binary
 
 Run the tests with `npm test`. They use only this computer, not the internet.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

@@ -1,7 +1,7 @@
 {
   "name": "torrtop",
   "version": "0.1.0",
-  "description": "A torrent client for your terminal that tells you why a download is slow, and plays the video while you wait",
+  "description": "A torrent client for your terminal that tells you in plain words why a download is slow, and plays the video while you wait",
   "keywords": [
     "torrent",
     "bittorrent",
@@ -15,6 +15,12 @@
   ],
   "author": "Md Sajjadur Rahaman",
   "license": "MIT",
+  "homepage": "https://github.com/MdSajjadurRahaman/torrtop#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/MdSajjadurRahaman/torrtop.git"
+  },
+  "bugs": "https://github.com/MdSajjadurRahaman/torrtop/issues",
   "type": "module",
   "bin": {
     "torrtop": "dist/cli.js"

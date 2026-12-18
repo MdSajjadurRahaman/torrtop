@@ -5,12 +5,12 @@ bigger change, open an issue first, so we agree on it before you spend time on i
 
 ## Report a problem
 
-[Open an issue](https://github.com/MdSajjadurRahaman/torrent-tui/issues/new/choose) and say
+[Open an issue](https://github.com/MdSajjadurRahaman/torrtop/issues/new/choose) and say
 what you did, what you expected and what happened. Your system, terminal and Node version
 help a lot. Leave out magnet links and file names that you want to keep private.
 
 If you found a security problem, do not open a public issue.
-[Report it privately](https://github.com/MdSajjadurRahaman/torrent-tui/security/advisories/new)
+[Report it privately](https://github.com/MdSajjadurRahaman/torrtop/security/advisories/new)
 instead.
 
 ## Set up
@@ -18,13 +18,13 @@ instead.
 You need Git and Node 22 or newer. Fork the repository on GitHub, then:
 
 ```bash
-git clone https://github.com/YOUR-NAME/torrent-tui.git
-cd torrent-tui
+git clone https://github.com/YOUR-NAME/torrtop.git
+cd torrtop
 npm ci
 npm start
 ```
 
-There is no build step. Changes work the next time you start the app.
+Changes work the next time you start the app. Only the npm package is built, see below.
 
 To try things without touching your own list, use another folder for the app's data:
 
@@ -110,6 +110,7 @@ Start with a verb and say what changes for people, for example "Filter the list 
 | `src/network.js` | Keeps torrents away from this computer and the local network |
 | `src/quarantine.js` | Marks finished files as downloaded on macOS and Windows |
 | `src/system.js` | Other differences between macOS, Windows and Linux |
+| `src/home.js` | Where the data is kept, and moving it from the older name |
 | `src/format.js` | Sizes, times, and text that fits its place |
 
 Three packages are replaced by small local ones:
@@ -118,6 +119,17 @@ Three packages are replaced by small local ones:
   `src/network.js`.
 - `stubs/webrtc-polyfill` switches off browser peers, which need a native binary.
 - `stubs/ip` stands in for a package that only the unused tracker server needs.
+
+## The npm package
+
+`npm pack` runs `build.js`, which puts the app and its packages into `dist/`. They are built
+in because npm ignores `overrides` in an installed package, so people would otherwise get the
+original packages instead of the three above. `npm run check-package` installs the result in
+an empty folder and proves that it still refuses local addresses. Run it after changing a
+dependency. It needs the internet.
+
+`docs/demo.gif` is recorded with [VHS](https://github.com/charmbracelet/vhs) from
+`docs/demo.tape`.
 
 ## License
 

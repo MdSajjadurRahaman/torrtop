@@ -1,55 +1,56 @@
-# Torrent
+# torrtop
 
-[![Tests](https://github.com/MdSajjadurRahaman/torrent-tui/actions/workflows/test.yml/badge.svg)](https://github.com/MdSajjadurRahaman/torrent-tui/actions/workflows/test.yml)
+[![Tests](https://github.com/MdSajjadurRahaman/torrtop/actions/workflows/test.yml/badge.svg)](https://github.com/MdSajjadurRahaman/torrtop/actions/workflows/test.yml)
 
-A torrent downloader for the terminal, with a live speed graph, a map of the pieces you
-have, and five colour themes. It runs on macOS, Linux, and Windows 10 or newer.
+A torrent client for your terminal that tells you in plain words why a download is slow, and
+plays the video while you wait. It runs on macOS, Linux, and Windows 10 or newer.
 
-![Two downloads with the speed graph, progress bars, piece map and file list](docs/screenshot.png)
+```bash
+npx torrtop
+```
 
-<sub>Drawn by the app's own code with example data.</sub>
+![A download with its speed graph and piece map, the reason for its speed, and other colours](docs/demo.gif)
+
+<sub>Downloading [Sintel](https://durian.blender.org), a free film by the Blender Foundation.</sub>
 
 ## Features
 
+- **Ask why it is slow.** Press `w` to read the reason in plain words, and what to do about it
+- **Watch while it downloads.** Press `v` to play video and music before they are finished
+- **Change your mind.** Removing a torrent can be undone for 10 seconds, files included
+- **See what happens.** A live speed graph, a map of the pieces you have, and five colour themes
 - Add magnet links, `.torrent` files and web addresses by pasting or dropping them
 - Choose which files to download, and where to save them
-- Play video and music while it still downloads
-- See why a download is slow, and what to do about it
 - Set speed limits, or switch on slow mode when you need the connection
 - Keep downloading in the background, or on a server without a window
 
 ## Install
 
-You need [Node.js](https://nodejs.org) 22 or newer, and Git.
+You need [Node.js](https://nodejs.org) 22 or newer. Try it without installing:
 
 ```bash
-git clone https://github.com/MdSajjadurRahaman/torrent-tui.git
-cd torrent-tui
-npm ci
-npm start
+npx torrtop
 ```
 
-To get a `torrent` command that works from any folder, run this once in the project folder:
+Or install it, to get a `torrtop` command that works from any folder:
 
 ```bash
-npm link
+npm install -g torrtop
 ```
 
-The command runs the code in this folder, so keep the folder. To update, run `git pull` and
-`npm ci` in it. To remove the command, run `npm uninstall -g torrent-tui`.
+Run the same command again to update. To remove it, run `npm uninstall -g torrtop`.
 
 On Windows, use Windows Terminal for the best look.
 
 ## Use
 
 ```bash
-torrent
-torrent "magnet:?xt=..."
-torrent ~/Downloads/file.torrent --output ~/Movies
+torrtop
+torrtop "magnet:?xt=..."
+torrtop ~/Downloads/file.torrent --output ~/Movies
 ```
 
-Keep the quotes around magnet links. Without `npm link`, write `npm start --` instead of
-`torrent`. Run `torrent --help` for all options.
+Keep the quotes around magnet links. Run `torrtop --help` for all options.
 
 ### Keys
 
@@ -78,24 +79,24 @@ browser plays common formats such as MP4.
 
 ### In the background
 
-To close the window and keep downloading, press `q` and then `b`. Run `torrent` again to see
+To close the window and keep downloading, press `q` and then `b`. Run `torrtop` again to see
 the list. It also works without a window from the start:
 
 ```bash
-torrent --background "magnet:?xt=..."
-torrent --status
-torrent --stop
+torrtop --background "magnet:?xt=..."
+torrtop --status
+torrtop --stop
 ```
 
 In the background it downloads every file of a torrent, and it stops by itself when
-everything is done. After a restart of the computer, run `torrent` or
-`torrent --background` to go on.
+everything is done. After a restart of the computer, run `torrtop` or
+`torrtop --background` to go on.
 
 ## Good to know
 
 **Your files**
 
-- Downloads go to `~/Downloads/torrents`. The list and progress are kept in `~/.torrent-tui`.
+- Downloads go to `~/Downloads/torrents`. The list and progress are kept in `~/.torrtop`.
   (`~` is your user folder, for example `C:\Users\you`.)
 - Progress is saved when you quit, and the next start carries on from there.
 - When you remove a torrent and its files, the files are deleted after the 10 seconds for

@@ -7,12 +7,12 @@ import {
 } from './theme.js'
 
 const LOGO = [
-  '████████╗ ██████╗ ██████╗ ██████╗ ███████╗███╗   ██╗████████╗',
-  '╚══██╔══╝██╔═══██╗██╔══██╗██╔══██╗██╔════╝████╗  ██║╚══██╔══╝',
-  '   ██║   ██║   ██║██████╔╝██████╔╝█████╗  ██╔██╗ ██║   ██║   ',
-  '   ██║   ██║   ██║██╔══██╗██╔══██╗██╔══╝  ██║╚██╗██║   ██║   ',
-  '   ██║   ╚██████╔╝██║  ██║██║  ██║███████╗██║ ╚████║   ██║   ',
-  '   ╚═╝    ╚═════╝ ╚═╝  ╚═╝╚═╝  ╚═╝╚══════╝╚═╝  ╚═══╝   ╚═╝   '
+  '████████╗ ██████╗ ██████╗ ██████╗ ████████╗ ██████╗ ██████╗ ',
+  '╚══██╔══╝██╔═══██╗██╔══██╗██╔══██╗╚══██╔══╝██╔═══██╗██╔══██╗',
+  '   ██║   ██║   ██║██████╔╝██████╔╝   ██║   ██║   ██║██████╔╝',
+  '   ██║   ██║   ██║██╔══██╗██╔══██╗   ██║   ██║   ██║██╔═══╝ ',
+  '   ██║   ╚██████╔╝██║  ██║██║  ██║   ██║   ╚██████╔╝██║     ',
+  '   ╚═╝    ╚═════╝ ╚═╝  ╚═╝╚═╝  ╚═╝   ╚═╝    ╚═════╝ ╚═╝     '
 ]
 const SPINNER = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
 const EIGHTHS = ['', '▏', '▎', '▍', '▌', '▋', '▊', '▉']
@@ -183,7 +183,7 @@ function details (ui, e, w, h) {
   const inner = w - 4
   const lines = [paint(FAINT, '─'.repeat(inner))]
   const label = (k, v) => `${paint(DIM, pad(k, 10))}${paint(TEXT, truncate(clean(v), inner - 10))}`
-  lines.push(label('Saved in', e.dir))
+  lines.push(label('Saved in', shortPath(e.dir)))
   lines.push(label('Sharing', `${bytes(e.uploaded)} uploaded, ${e.share ? 'keeps sharing when finished' : 'stops when finished'}`))
   const map = ui.pieces(e)
   const mapRows = Math.min(4, Math.max(0, h - 8))
@@ -440,9 +440,9 @@ export function render (ui, w, h) {
   } else if (!entries.length) {
     const art = w >= 70
       ? LOGO.map((l, y) => center(gradientText(ui.theme, l, x => x / 45 + y / 12 - ui.time * 0.35), w))
-      : [center(gradientText(ui.theme, 'T O R R E N T', i => i / 13 - ui.time * 0.35), w)]
+      : [center(gradientText(ui.theme, 'T O R R T O P', i => i / 13 - ui.time * 0.35), w)]
     const block = [...art, '', center(paint(TEXT, 'Paste a magnet link, or drop a .torrent file here'), w), '',
-      center(paint(DIM, truncate(`Files are saved in ${clean(ui.dir)}`, inner)), w)]
+      center(paint(DIM, truncate(`Files are saved in ${clean(shortPath(ui.dir))}`, inner)), w)]
     body = [...Array(Math.max(0, Math.floor((room - block.length) / 2))).fill(''), ...block]
   } else {
     // With details open, a standard window only has room for the chosen torrent.

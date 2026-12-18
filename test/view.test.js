@@ -1,3 +1,6 @@
+import os from 'node:os'
+import path from 'node:path'
+
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { width } from '../src/format.js'
@@ -208,4 +211,14 @@ test('the bottom line keeps help and quit, and never cuts a label', () => {
     assert.match(bottom(w, entry('done'), { filter: 'zzz' }), /esc show all.*q quit$/, `no match at ${w} columns`)
   }
   assert.match(bottom(140, entry('downloading')), /\/ filter   l limits   \? help/)
+})
+
+test('folders below the user folder are shown with ~', () => {
+  const dir = path.join(os.homedir(), 'Downloads', 'torrents')
+  const short = path.join('~', 'Downloads', 'torrents')
+  for (const extra of [{ details: true, entries: [entry('downloading', { dir })] }, { entries: [], dir }]) {
+    const text = screen(100, 40, extra).join('\n')
+    assert.ok(text.includes(short), text)
+    assert.ok(!text.includes(os.homedir()), text)
+  }
 })

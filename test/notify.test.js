@@ -24,8 +24,8 @@ test('a name cannot end the notification early or make it huge', () => {
 
 test('the window title counts', () => {
   const e = (status, got, size) => ({ status, got, size })
-  assert.equal(title([], 0), 'Torrent')
-  assert.equal(title([e('done', 5, 5), e('paused', 1, 5)], 0), 'Torrent')
+  assert.equal(title([], 0), 'torrtop')
+  assert.equal(title([e('done', 5, 5), e('paused', 1, 5)], 0), 'torrtop')
   assert.equal(title([e('downloading', 1, 4), e('downloading', 2, 4), e('done', 9, 9)], 0), '37%, 2 downloading')
   assert.equal(title([e('downloading', 1, 4)], 2), '2 finished, 1 downloading (25%)')
   assert.equal(title([], 1), '1 finished')

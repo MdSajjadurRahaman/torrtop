@@ -24,5 +24,5 @@ export function title (entries, finished) {
   const percent = `${Math.floor(sum('got') / (sum('size') || 1) * 100)}%`
   const downloading = `${busy.length} downloading`
   if (finished) return `${finished} finished${busy.length ? `, ${downloading} (${percent})` : ''}`
-  return busy.length ? `${percent}, ${downloading}` : 'Torrent'
+  return busy.length ? `${percent}, ${downloading}` : 'torrtop'
 }

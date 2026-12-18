@@ -93,13 +93,16 @@ test('a torrent cannot make the app contact local devices over UDP', async t => 
   assert.equal(packets, 0)
 })
 
-test('finished files carry the macOS downloaded mark', { skip: process.platform !== 'darwin' }, async t => {
+test('finished files carry the downloaded mark', { skip: !['darwin', 'win32'].includes(process.platform) }, async t => {
   const engine = makeEngine(t)
   let finished = false
   engine.on('finished', () => { finished = true })
   const e = await engine.add(await torrentWith({}), { all: true })
   e.torrent.once('ready', () => e.torrent.addPeer(`127.0.0.1:${seeder.torrentPort}`))
   await until(() => finished)
+  if (process.platform === 'win32') {
+    return assert.match(fs.readFileSync(`${engine.diskPaths(e)[0]}:Zone.Identifier`, 'utf8'), /ZoneId=3/)
+  }
   const mark = execFileSync('/usr/bin/xattr', ['-p', 'com.apple.quarantine', engine.diskPaths(e)[0]], { encoding: 'utf8' })
   assert.match(mark, /^0081;[0-9a-f]{8};torrent-tui;/)
 })

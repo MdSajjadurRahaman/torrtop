@@ -1,0 +1,68 @@
+// Everything that differs between macOS, Linux and Windows.
+import { execFileSync } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+export const windows = process.platform === 'win32'
+// Full paths, because Windows looks in the current folder first.
+const root = process.env.SystemRoot ?? 'C:\\Windows'
+const powershell = `${root}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`
+
+export function expandHome (p) {
+  return p === '~' || p.startsWith('~/') || (windows && p.startsWith('~\\')) ? path.join(os.homedir(), p.slice(1)) : p
+}
+
+/** True when `file` is inside `dir`. Both must be absolute. */
+export function inside (dir, file) {
+  return file.startsWith(dir.endsWith(path.sep) ? dir : dir + path.sep)
+}
+
+/** True when that process is alive and its command line matches. */
+export function isRunning (pid, pattern) {
+  try { process.kill(pid, 0) } catch (err) { if (err.code !== 'EPERM') return false }
+  const [cmd, args] = windows
+    ? [powershell, ['-NoProfile', '-NonInteractive', '-Command', `(Get-CimInstance Win32_Process -Filter 'ProcessId=${Number(pid)}').CommandLine`]]
+    : ['ps', ['-p', String(pid), '-o', 'command=']]
+  try {
+    return pattern.test(execFileSync(cmd, args, { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }))
+  } catch {
+    // PowerShell can be blocked. Two copies could overwrite each other's
+    // progress, so assume that the living process is ours.
+    return windows
+  }
+}
+
+/** The command that shows a file in the file manager, for spawn(). */
+export function revealCommand (target, platform = process.platform) {
+  if (platform === 'darwin') return ['open', ['-R', target], {}]
+  // Explorer wants quotes around the path only, which Node would not do.
+  if (platform === 'win32') return [`${root}\\explorer.exe`, [`/select,"${target}"`], { windowsVerbatimArguments: true }]
+  return ['xdg-open', [path.dirname(target)], {}]
+}
+
+/**
+ * Windows forbids some names and quietly changes others: "a:b" is a hidden part
+ * of "a", "plan." becomes "plan" and "nul.txt" is a device. Replace those.
+ */
+export function safePath (p, isWindows = windows) {
+  if (!isWindows) return p
+  return p.split(/[\\/]/).map(part => {
+    if (part === '' || part === '.' || part === '..') return part
+    const name = part.replace(/[<>:"|?*\u0000-\u001f]/g, '_').replace(/[. ]$/, '_')
+    return /^(con|prn|aux|nul|conin\$|conout\$|(com|lpt)[0-9\u00b9\u00b2\u00b3]) *(\.|$)/i.test(name) ? `_${name}` : name
+  }).join('\\')
+}
+
+/** Replaces a file in one step, so a crash cannot leave half of it. */
+export function writeAtomic (file, data) {
+  const tmp = `${file}.tmp`
+  fs.writeFileSync(tmp, data, { mode: 0o600 })
+  for (let tries = 0; ; tries++) {
+    try { return fs.renameSync(tmp, file) } catch (err) {
+      // Virus scanners on Windows hold new files open for a moment.
+      if (!windows || tries === 20 || !['EPERM', 'EACCES', 'EBUSY'].includes(err.code)) throw err
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25)
+    }
+  }
+}

@@ -1,6 +1,5 @@
 import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import WebTorrent from 'webtorrent'
@@ -8,11 +7,19 @@ import parseTorrent, { toTorrentFile } from 'parse-torrent'
 import FSChunkStore from 'fs-chunk-store'
 import { guardUdp, publicTrackers } from './network.js'
 import { quarantine } from './quarantine.js'
+import { expandHome, inside, safePath, windows, writeAtomic } from './system.js'
 
 guardUdp()
 
 const MAX_TORRENT_FILE = 50e6
-const isPadding = p => /(^|\/)\.pad\//.test(p) || /_____padding_file_/.test(p)
+const isPadding = p => /(^|[\\/])\.pad[\\/]/.test(p) || /_____padding_file_/.test(p)
+
+// Saves files under names that this system accepts.
+class Store extends FSChunkStore {
+  constructor (chunkLength, opts) {
+    super(chunkLength, { ...opts, files: opts.files.map(f => ({ ...f, path: safePath(f.path) })) })
+  }
+}
 
 // Turns what a person types, pastes or drags in into something readable:
 // quotes and the backslash escapes that Terminal adds to dropped files go away.
@@ -21,9 +28,8 @@ export function normalizeInput (text) {
   if (/^(['"]).*\1$/s.test(s)) s = s.slice(1, -1)
   if (/^(magnet:|https?:)/i.test(s)) return s
   if (/^file:\/\//i.test(s)) return fileURLToPath(s)
-  if (!fs.existsSync(s)) s = s.replace(/\\(.)/g, '$1')
-  if (s === '~' || s.startsWith('~/')) s = path.join(os.homedir(), s.slice(1))
-  return s
+  if (!windows && !fs.existsSync(s)) s = s.replace(/\\(.)/g, '$1')
+  return expandHome(s)
 }
 
 async function load (text) {
@@ -61,12 +67,6 @@ async function load (text) {
   try { return { parsed: await parseTorrent(new Uint8Array(buf)) } } catch {
     throw new Error('That is not a valid .torrent file')
   }
-}
-
-function writeAtomic (file, data) {
-  const tmp = `${file}.tmp`
-  fs.writeFileSync(tmp, data, { mode: 0o600 })
-  fs.renameSync(tmp, file)
 }
 
 /**
@@ -217,8 +217,8 @@ export class Engine extends EventEmitter {
     // Check the paths as they will really be saved: "a/?" becomes the folder "a".
     const saved = this.diskPaths({ dir: entry.dir, files: parsed.files })
     saved.forEach((full, i) => {
-      const folder = path.resolve(entry.dir, path.dirname(parsed.files[i].path))
-      if (!full.startsWith(entry.dir + path.sep) || path.dirname(full) !== folder) {
+      const folder = path.resolve(entry.dir, path.dirname(safePath(parsed.files[i].path)))
+      if (!inside(entry.dir, full) || path.dirname(full) !== folder) {
         throw new Error('Refused: this torrent has a file name that is not safe to save')
       }
     })
@@ -302,7 +302,7 @@ export class Engine extends EventEmitter {
     if (!entry.files.length) return []
     const files = entry.files.map(f => ({ path: f.path, length: f.length }))
     const total = files.reduce((n, f) => n + f.length, 0)
-    return new FSChunkStore(total + 1, { path: entry.dir, files }).files.map(f => f.path)
+    return new Store(total + 1, { path: entry.dir, files }).files.map(f => f.path)
   }
 
   /** The top-level names a torrent creates in its folder, usually just one. */
@@ -313,9 +313,9 @@ export class Engine extends EventEmitter {
   deleteFiles (entry) {
     const folders = new Set()
     for (const full of this.diskPaths(entry)) {
-      if (!full.startsWith(entry.dir + path.sep)) continue
+      if (!inside(entry.dir, full)) continue
       fs.rmSync(full, { force: true })
-      for (let d = path.dirname(full); d.startsWith(entry.dir + path.sep); d = path.dirname(d)) folders.add(d)
+      for (let d = path.dirname(full); inside(entry.dir, d); d = path.dirname(d)) folders.add(d)
     }
     // The separate folder made when the name was already taken.
     if (path.basename(entry.dir) === entry.hash.slice(0, 8)) folders.add(entry.dir)
@@ -359,7 +359,7 @@ export class Engine extends EventEmitter {
 
     const occupied = !bitfield && this.nameTaken(entry)
 
-    const t = this.client.add(meta, { path: entry.dir, deselect: true, bitfield, strategy: 'rarest' })
+    const t = this.client.add(meta, { path: entry.dir, store: Store, deselect: true, bitfield, strategy: 'rarest' })
     entry.torrent = t
     entry.baseUploaded = entry.uploaded
     this.protect(t)
@@ -420,7 +420,7 @@ export class Engine extends EventEmitter {
     for (const [f] of fresh) f.marked = true
     try { await quarantine(fresh.map(([, p]) => p)) } catch {
       for (const [f] of fresh) f.marked = false
-      this.emit('warning', `macOS will not check the files of ${entry.name} when you open them`)
+      this.emit('warning', `Could not mark ${entry.name} as downloaded, so it will open without a check`)
     }
   }
 

@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { parseArgs } from 'node:util'
 import { parseSize } from './format.js'
+import { expandHome, isRunning } from './system.js'
 
 const USAGE = `torrent: download torrents in your terminal
 
@@ -70,10 +70,8 @@ function runningCopy () {
   let pid
   try { pid = Number(fs.readFileSync(lock, 'utf8')) } catch { return false }
   if (!pid || pid === process.pid) return false
-  try {
-    // The number may have been reused by another program since a crash.
-    return /torrent|cli\.js/.test(execFileSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8' }))
-  } catch { return false }
+  // The number may have been reused by another program since a crash.
+  return isRunning(pid, /torrent|cli\.js/)
 }
 
 if (runningCopy()) {
@@ -91,7 +89,7 @@ process.on('exit', () => fs.rmSync(lock, { force: true }))
 
 const [{ Engine }, { App }] = await Promise.all([import('./engine.js'), import('./app.js')])
 const engine = new Engine({
-  home, dir: opts.output ?? path.join(os.homedir(), 'Downloads', 'torrents'), max, share: !!opts.share, down, up,
+  home, dir: opts.output ? expandHome(opts.output) : path.join(os.homedir(), 'Downloads', 'torrents'), max, share: !!opts.share, down, up,
   // For testing: only talk to peers named in the link, never to the internet.
   client: process.env.TORRENT_OFFLINE
     ? { dht: false, tracker: false, lsd: false, utPex: false, natUpnp: false, natPmp: false }

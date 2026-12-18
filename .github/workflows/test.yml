@@ -1,0 +1,31 @@
+name: Tests
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+        node: [22, 24]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      # Only for the test that runs the app in a real terminal.
+      - run: npm install --no-save --ignore-scripts node-pty@1.1.0
+      - if: runner.os == 'macOS'
+        run: chmod +x node_modules/node-pty/prebuilds/darwin-*/spawn-helper
+      - if: runner.os == 'Linux'
+        run: cd node_modules/node-pty && npx --yes node-gyp rebuild
+      - run: npm test
+        env:
+          REQUIRE_PTY: 1

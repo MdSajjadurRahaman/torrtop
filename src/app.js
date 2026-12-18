@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import readline from 'node:readline'
+import { revealCommand } from './system.js'
 import { THEME_NAMES } from './theme.js'
 import { render } from './view.js'
 
@@ -24,6 +25,7 @@ export class App {
     } catch {}
     this.screen = []
     this.paste = null
+    this.burst = null
   }
 
   get current () { return this.engine.entries[this.ui.index] }
@@ -41,6 +43,7 @@ export class App {
     // Library messages would land in the middle of the picture.
     for (const k of ['log', 'info', 'warn', 'error', 'debug']) console[k] = () => {}
 
+    stdin.on('data', chunk => this.onData(chunk)) // must come before the key events
     readline.emitKeypressEvents(stdin)
     stdin.setRawMode(true)
     stdin.resume()
@@ -138,13 +141,37 @@ export class App {
     if (next) this.openFiles(next)
   }
 
+  // Some terminals, mostly on Windows, send a paste as if it were typed, and a
+  // link would then press a key with every letter. Many characters at once are
+  // a paste: collect them until it goes quiet.
+  onData (chunk) {
+    const text = String(chunk)
+    if (this.burst === null) {
+      if (this.paste !== null || text.includes('\x1b') || new Set(text).size < 6) return
+      this.burst = ''
+    }
+    this.burst += text
+    clearTimeout(this.burstTimer)
+    this.burstTimer = setTimeout(() => {
+      const pasted = this.burst
+      this.burst = null
+      this.onPaste(pasted)
+      this.draw()
+    }, 80)
+  }
+
+  onPaste (text) {
+    const m = this.ui.modal
+    if (m?.type === 'add') { m.text += text.replace(/[\r\n]+$/, ''); m.error = null } else if (!m && text.trim()) this.attempt(this.addAll(text))
+  }
+
   onKey (s, key) {
+    if (this.burst !== null) return
     if (key.name === 'paste-start') { this.paste = ''; return }
     if (key.name === 'paste-end') {
       const text = this.paste ?? ''
       this.paste = null
-      const m = this.ui.modal
-      if (m?.type === 'add') { m.text += text.replace(/[\r\n]+$/, ''); m.error = null } else if (!m && text.trim()) this.attempt(this.addAll(text))
+      this.onPaste(text)
       return
     }
     if (this.paste !== null) { this.paste += s ?? ''; return }
@@ -229,8 +256,8 @@ export class App {
     let target = this.engine.roots(e)[0] ?? e.dir
     if (!fs.existsSync(target)) target = e.dir
     if (!fs.existsSync(target)) return this.say('Nothing has been saved yet', true)
-    const [cmd, args] = process.platform === 'darwin' ? ['open', ['-R', target]] : ['xdg-open', [path.dirname(target)]]
-    spawn(cmd, args, { stdio: 'ignore', detached: true }).on('error', () => this.say('Could not open the folder', true)).unref()
+    const [cmd, args, options] = revealCommand(target)
+    spawn(cmd, args, { ...options, stdio: 'ignore', detached: true }).on('error', () => this.say('Could not open the folder', true)).unref()
   }
 
   async quit () {

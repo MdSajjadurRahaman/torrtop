@@ -8,7 +8,9 @@ export const THEMES = {
 }
 export const THEME_NAMES = Object.keys(THEMES)
 
-const depth = process.env.NO_COLOR ? 0 : /truecolor|24bit/i.test(process.env.COLORTERM ?? '') ? 24 : 8
+// Terminals on Windows 10 and later show all colours but do not say so.
+const full = process.platform === 'win32' || /truecolor|24bit/i.test(process.env.COLORTERM ?? '')
+const depth = process.env.NO_COLOR ? 0 : full ? 24 : 8
 
 function code (rgb, layer) {
   if (!depth) return ''

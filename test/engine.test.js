@@ -192,7 +192,7 @@ function writeTorrent (file, name, files) {
   return path.join(tmp, file)
 }
 
-test('refuses names that turn into a folder or lead outside when saved', async t => {
+test('refuses names that turn into a folder or lead outside when saved', { skip: process.platform === 'win32' && 'replaced there' }, async t => {
   const engine = setup(t).make()
   for (const bad of ['?', '.?.', '.?']) {
     const p = writeTorrent('odd.torrent', 'x', [[['ok'], 5], [[bad], 0]])
@@ -219,5 +219,6 @@ test('explains bad input', async t => {
   fs.writeFileSync(p, 'junk')
   await assert.rejects(engine.add(p), /not a valid/)
   assert.equal(normalizeInput("'/tmp/a b.torrent' "), '/tmp/a b.torrent')
-  assert.equal(normalizeInput('/tmp/a\\ b\\(1\\).torrent'), '/tmp/a b(1).torrent')
+  if (process.platform === 'win32') assert.equal(normalizeInput('"C:\\a b\\c.torrent"'), 'C:\\a b\\c.torrent')
+  else assert.equal(normalizeInput('/tmp/a\\ b\\(1\\).torrent'), '/tmp/a b(1).torrent')
 })

@@ -225,7 +225,7 @@ export class App {
   }
 
   reveal (e) {
-    let target = e.files.length ? path.join(e.dir, e.files[0].path.split(path.sep)[0]) : e.dir
+    let target = this.engine.roots(e)[0] ?? e.dir
     if (!fs.existsSync(target)) target = e.dir
     if (!fs.existsSync(target)) return this.say('Nothing has been saved yet', true)
     const [cmd, args] = process.platform === 'darwin' ? ['open', ['-R', target]] : ['xdg-open', [path.dirname(target)]]

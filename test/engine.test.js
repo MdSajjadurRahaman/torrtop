@@ -152,8 +152,38 @@ test('keeps hostile paths inside the download folder', async t => {
   const p = path.join(tmp, 'evil.torrent')
   fs.writeFileSync(p, toTorrentFile({ info }))
   const e = await engine.add(p)
-  assert.ok(engine.diskPath(e, e.files[0]).startsWith(out + path.sep))
+  assert.ok(engine.diskPaths(e)[0].startsWith(out + path.sep))
 })
+
+// Seeds one small file and returns a magnet link for it.
+async function seedFile (name, body) {
+  const buf = Buffer.from(body)
+  buf.name = name
+  const t = await new Promise(resolve => seeder.seed(buf, { name, announce: [] }, resolve))
+  return `magnet:?xt=urn:btih:${t.infoHash}&dn=x&x.pe=${peer}`
+}
+
+// The storage library drops some characters from names. If we disagree with it
+// about where a file lives, we could overwrite or delete somebody's own file.
+for (const [name, victim] of [['no?tes.txt', 'notes.txt'], ['plan.', 'plan'], ['list ', 'list']]) {
+  test(`a torrent named ${JSON.stringify(name)} leaves your ${victim} alone`, async t => {
+    const { make, out } = setup(t)
+    const mine = path.join(out, victim)
+    fs.mkdirSync(out, { recursive: true })
+    fs.writeFileSync(mine, 'mine')
+    const engine = make()
+    const e = await engine.add(await seedFile(name, `from a stranger: ${name}`), { all: true })
+    const timer = setInterval(() => { if (e.dir !== out) e.torrent?.addPeer(peer) }, 50)
+    t.after(() => clearInterval(timer))
+    await until(engine, () => e.status === 'done')
+    assert.equal(fs.readFileSync(mine, 'utf8'), 'mine', 'not overwritten')
+    const [saved] = engine.diskPaths(e)
+    assert.equal(fs.readFileSync(saved, 'utf8'), `from a stranger: ${name}`)
+    await engine.remove(e, { deleteFiles: true })
+    assert.equal(fs.readFileSync(mine, 'utf8'), 'mine', 'not deleted')
+    assert.deepEqual(fs.readdirSync(out), [victim], 'nothing left behind')
+  })
+}
 
 test('explains bad input', async t => {
   const engine = setup(t).make()

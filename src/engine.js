@@ -5,7 +5,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import WebTorrent from 'webtorrent'
 import parseTorrent, { toTorrentFile } from 'parse-torrent'
-import reservedRegex from 'filename-reserved-regex'
+import FSChunkStore from 'fs-chunk-store'
 
 const MAX_TORRENT_FILE = 50e6
 const isPadding = p => /(^|\/)\.pad\//.test(p) || /_____padding_file_/.test(p)
@@ -279,19 +279,31 @@ export class Engine extends EventEmitter {
     this.pump()
   }
 
-  diskPath (entry, file) {
-    const name = path.basename(file.path).replace(reservedRegex(), '')
-    return path.join(entry.dir, path.dirname(file.path), name)
+  /**
+   * Where each file really lives on disk. The storage library adjusts some
+   * names, so ask it instead of guessing (building a store opens no files).
+   */
+  diskPaths (entry) {
+    if (!entry.files.length) return []
+    const files = entry.files.map(f => ({ path: f.path, length: f.length }))
+    const total = files.reduce((n, f) => n + f.length, 0)
+    return new FSChunkStore(total + 1, { path: entry.dir, files }).files.map(f => f.path)
+  }
+
+  /** The top-level names a torrent creates in its folder, usually just one. */
+  roots (entry) {
+    return [...new Set(this.diskPaths(entry).map(p => path.join(entry.dir, path.relative(entry.dir, p).split(path.sep)[0])))]
   }
 
   deleteFiles (entry) {
     const folders = new Set()
-    for (const f of entry.files) {
-      const full = this.diskPath(entry, f)
+    for (const full of this.diskPaths(entry)) {
       if (!full.startsWith(entry.dir + path.sep)) continue
       fs.rmSync(full, { force: true })
       for (let d = path.dirname(full); d.startsWith(entry.dir + path.sep); d = path.dirname(d)) folders.add(d)
     }
+    // The separate folder made when the name was already taken.
+    if (path.basename(entry.dir) === entry.hash.slice(0, 8)) folders.add(entry.dir)
     // Deepest first, and only folders that are now empty: other files stay.
     for (const d of [...folders].sort((a, b) => b.length - a.length)) {
       try { fs.rmdirSync(d) } catch {}
@@ -312,6 +324,13 @@ export class Engine extends EventEmitter {
     }
   }
 
+  nameTaken (entry) {
+    const roots = this.roots(entry)
+    if (roots.some(r => fs.existsSync(r))) return true
+    const others = new Set(this.entries.filter(e => e !== entry).flatMap(e => this.roots(e)).map(r => r.toLowerCase()))
+    return roots.some(r => others.has(r.toLowerCase()))
+  }
+
   launch (entry) {
     const sharing = entry.status === 'done' || entry.status === 'seeding'
     entry.status = sharing ? 'seeding' : 'checking'
@@ -323,9 +342,7 @@ export class Engine extends EventEmitter {
       fs.mkdirSync(entry.dir, { recursive: true })
     } catch (err) { return this.fail(entry, err) }
 
-    const root = path.join(entry.dir, entry.files[0].path.split(path.sep)[0])
-    const occupied = !bitfield && (fs.existsSync(root) || this.entries.some(e => e !== entry && e.files.length &&
-      path.join(e.dir, e.files[0].path.split(path.sep)[0]) === root))
+    const occupied = !bitfield && this.nameTaken(entry)
 
     const t = this.client.add(meta, { path: entry.dir, deselect: true, bitfield, strategy: 'rarest' })
     entry.torrent = t
@@ -367,9 +384,10 @@ export class Engine extends EventEmitter {
     if (!t?.ready) return
     entry.files.forEach((f, i) => { f.done = hasFile(t, t.files[i]) })
     if (entry.status !== 'downloading' || entry.files.some(f => f.selected && !f.done)) return
-    for (const f of entry.files) {
+    const paths = this.diskPaths(entry)
+    for (const [i, f] of entry.files.entries()) {
       if (!f.selected || f.length) continue
-      const full = this.diskPath(entry, f)
+      const full = paths[i]
       fs.mkdirSync(path.dirname(full), { recursive: true })
       fs.closeSync(fs.openSync(full, 'a'))
     }

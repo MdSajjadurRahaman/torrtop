@@ -48,6 +48,7 @@ press `?` in the app for all keys.
 - `src/system.js`: the other differences between macOS, Windows and Linux
 - `stubs/cross-fetch-ponyfill`: sends WebTorrent's web requests through that check
 - `stubs/webrtc-polyfill`: switches off browser peers, which need a native binary
+- `stubs/ip`: stands in for a package that only the unused tracker server needs
 
 Run the tests with `npm test`. They use only this computer, not the internet. The
 test that runs the app in a real terminal is skipped unless `node-pty` is installed.

@@ -17,6 +17,7 @@
   "dependencies": {
     "cross-fetch-ponyfill": "file:stubs/cross-fetch-ponyfill",
     "fs-chunk-store": "^5.0.1",
+    "ip": "file:stubs/ip",
     "node-fetch": "^3.3.2",
     "parse-torrent": "^11.0.24",
     "webrtc-polyfill": "file:stubs/webrtc-polyfill",
@@ -25,6 +26,7 @@
   "overrides": {
     "webrtc-polyfill": "$webrtc-polyfill",
     "cross-fetch-ponyfill": "$cross-fetch-ponyfill",
+    "ip": "$ip",
     "@silentbot1/nat-api": {
       "cross-fetch-ponyfill": "1.0.3"
     }

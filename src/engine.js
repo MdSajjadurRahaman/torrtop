@@ -142,6 +142,7 @@ export class Engine extends EventEmitter {
   }
 
   save () {
+    if (this.sealed) return
     const keep = ['hash', 'magnet', 'name', 'dir', 'files', 'status', 'autoAll', 'confirmed',
       'share', 'uploaded', 'size', 'got', 'addedAt', 'error']
     const entries = this.entries.map(e => Object.fromEntries(keep.map(k => [k, e[k]])))
@@ -502,7 +503,14 @@ export class Engine extends EventEmitter {
     clearInterval(this.timer)
     for (const e of this.entries) { this.sample(e); this.saveProgress(e) }
     this.save()
-    if (this.client.destroyed) return
+    if (!this.client.destroyed) await this.disconnect()
+    // Whatever was still being finished is included. Nothing is written after
+    // this, because another copy may already be using the same folder.
+    this.save()
+    this.sealed = true
+  }
+
+  async disconnect () {
     let timer
     await Promise.race([
       new Promise(resolve => this.client.destroy(resolve)),

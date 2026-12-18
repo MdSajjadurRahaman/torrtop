@@ -233,6 +233,25 @@ test('a problem that stops WebTorrent is still reported', async t => {
   assert.equal(err.code, 'EADDRINUSE')
 })
 
+test('saves nothing more once it is closed', async t => {
+  const engine = setup(t).make()
+  const mark = engine.markDownloaded
+  // Marking files can take a while, so the app may close before it is done.
+  engine.markDownloaded = async function (entry) {
+    await mark.call(this, entry)
+    await new Promise(resolve => setTimeout(resolve, 300))
+  }
+  const late = once(engine, 'finished')
+  const e = await engine.add(magnet, { all: true })
+  await until(engine, () => e.status === 'done')
+  await engine.close()
+  const state = path.join(engine.home, 'state.json')
+  assert.equal(JSON.parse(fs.readFileSync(state, 'utf8')).entries[0].status, 'done')
+  fs.rmSync(engine.home, { recursive: true })
+  await late
+  assert.ok(!fs.existsSync(state))
+})
+
 test('explains bad input', async t => {
   const engine = setup(t).make()
   await assert.rejects(engine.add('magnet:?xt=nope'), /not valid/)

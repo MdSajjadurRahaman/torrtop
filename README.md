@@ -34,6 +34,8 @@ you need the connection for something else. They are kept for the next time.
 Press `v` to play a video or music, also before it has finished. That needs mpv or VLC;
 without them, the browser plays common formats such as MP4.
 
+Press `/` to filter a long list by name, and `esc` to see everything again.
+
 To close the window and keep downloading, press `q` and then `b`. Run `torrent` again to
 see it. It also works without a window from the start, for example on a server:
 

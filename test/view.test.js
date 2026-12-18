@@ -160,3 +160,28 @@ test('the box to play shows what is ready', () => {
   assert.match(text, /\u203a two\.mkv +25%/)
   assert.match(text, /enter play/)
 })
+
+test('a filtered list shows what matches and how to get out', () => {
+  const all = ['one fish', 'two fish', 'red car'].map(name => entry('downloading', { name }))
+  const at = (extra, w = 80, h = 24) => screen(w, h, { entries: all, ...extra }).join('\n')
+  const text = at({ filter: 'fish', index: 1 })
+  assert.match(text, /one fish/)
+  assert.doesNotMatch(text, /red car/)
+  assert.match(text, /Filter +fish +2 of 3/)
+  assert.match(text, /esc show all/)
+  assert.match(text, /6\.00 MB\/s/, 'the speed on top is still that of all')
+  assert.match(at({ filter: 'fi', typing: true }), /enter keep it/)
+  assert.match(at({ filter: 'zebra' }), /Nothing in your list has that name/)
+  assert.match(at({}, 80, 14), /1 more below, \/ to filter/)
+  for (const [w, h] of [[50, 14], [80, 24], [140, 45]]) {
+    for (const filter of ['', 'fish', 'zebra', 'long '.repeat(40)]) {
+      for (const typing of [false, true]) {
+        for (const details of [false, true]) {
+          const lines = screen(w, h, { entries: all, filter, typing, details, index: 0 })
+          assert.equal(lines.length, h)
+          for (const l of lines) assert.equal(width(l), w)
+        }
+      }
+    }
+  }
+})

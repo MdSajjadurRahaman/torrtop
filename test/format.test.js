@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { bytes, clean, duration, parseSize, truncate, width } from '../src/format.js'
+import { bytes, clean, duration, matching, parseSize, truncate, width } from '../src/format.js'
 
 test('sizes and times', () => {
   assert.equal(bytes(0), '0 B')
@@ -18,4 +18,14 @@ test('names cannot control the terminal and measure correctly', () => {
   assert.equal(width('\x1b[38;2;1;2;3mab\x1b[0m'), 2)
   assert.equal(width('映画'), 4)
   assert.equal(width(truncate('映画映画', 6)), 5)
+})
+
+test('finds names by all the words, in any order', () => {
+  const list = ['Ubuntu.24.04.Desktop', 'ubuntu server', 'Debian', 'Cafe\u0301 \u6620\u753b'].map(name => ({ name }))
+  const names = text => matching(list, text).map(e => e.name)
+  assert.deepEqual(names('UBUNTU'), ['Ubuntu.24.04.Desktop', 'ubuntu server'])
+  assert.deepEqual(names(' desktop  ubu '), ['Ubuntu.24.04.Desktop'])
+  assert.deepEqual(names('caf\u00e9'), ['Cafe\u0301 \u6620\u753b'])
+  assert.deepEqual(names('nothing'), [])
+  assert.equal(matching(list, '  '), list)
 })

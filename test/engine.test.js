@@ -1134,3 +1134,67 @@ test('limits taken over from the background win over saved ones, and are not sav
   type(app, 't')
   assert.equal(JSON.parse(fs.readFileSync(file)).down, 2_000_000)
 })
+
+// ---- filter ----
+
+function filled (t, ...names) {
+  const engine = setup(t).make()
+  engine.entries = names.map((name, i) => engine.makeEntry({ hash: String(i), name, status: 'paused' }))
+  return { engine, app: withApp(engine) }
+}
+
+test('/ filters the list, and keys act on what is shown', t => {
+  const { app } = filled(t, 'red car', 'one fish', 'two fish')
+  app.onKey('/', { name: '/' })
+  type(app, 'fish')
+  assert.equal(app.ui.filter, 'fish')
+  assert.equal(app.current.name, 'one fish')
+  press(app, 'down')
+  assert.equal(app.current.name, 'two fish')
+  press(app, 'return')
+  type(app, 'r')
+  assert.equal(app.ui.modal.entry.name, 'two fish')
+  press(app, 'escape', 'escape')
+  assert.equal(app.ui.filter, '')
+  assert.equal(app.current.name, 'two fish', 'the same one stays selected')
+})
+
+test('while typing a filter, letters are not keys', t => {
+  const { app } = filled(t, 'quartz', 'other')
+  app.onKey('/', { name: '/' })
+  type(app, 'qr?')
+  assert.equal(app.ui.modal, null)
+  press(app, 'backspace', 'backspace')
+  assert.equal(app.ui.filter, 'q')
+  app.onPaste('uar\n')
+  assert.equal(app.ui.filter, 'quar')
+  app.onKey(undefined, { name: 'u', ctrl: true })
+  assert.equal(app.ui.filter, '')
+  press(app, 'return')
+  assert.equal(app.ui.typing, false)
+  app.onKey('/', { name: '/' })
+  type(app, 'zebra')
+  assert.equal(app.current, undefined)
+  press(app, 'return')
+  type(app, 'r') // nothing is shown, so there is nothing to remove
+  assert.equal(app.ui.modal, null)
+  press(app, 'escape')
+  assert.equal(app.ui.filter, '', 'esc also works when nothing matches')
+})
+
+test('a torrent that is added or brought back is never hidden by the filter', async t => {
+  const { engine, app } = filled(t, 'red car', 'one fish')
+  app.onKey('/', { name: '/' })
+  type(app, 'car')
+  app.onPaste(magnet) // a link is added, also while typing a filter
+  await until(engine, () => engine.entries.length === 3)
+  assert.equal(app.ui.filter, '')
+  assert.equal(app.ui.typing, false)
+  assert.equal(app.current.name, 'demo')
+  app.ui.index = 1
+  app.removeEntry(app.current, false)
+  app.onKey('/', { name: '/' })
+  type(app, 'car')
+  await app.undo()
+  assert.equal(app.current.name, 'one fish')
+})

@@ -21,6 +21,14 @@ export function duration (seconds) {
 /** Downloads that stand still while the app is closed. */
 export const unfinished = entries => entries.filter(e => ['metadata', 'queued', 'checking', 'downloading'].includes(e.status)).length
 
+/** The entries with all these words in their name, in any order. */
+export function matching (entries, text = '') {
+  // Letters with accents can be written in two ways.
+  const plain = t => clean(t).normalize('NFC').toLowerCase()
+  const words = plain(text).split(' ').filter(Boolean)
+  return words.length ? entries.filter(e => words.every(word => plain(e.name).includes(word))) : entries
+}
+
 /** Bytes that these files still need on disk. */
 export const missing = files => files.reduce((n, f) => n + (f.done ? 0 : Math.max(0, f.length - (f.got ?? 0))), 0)
 

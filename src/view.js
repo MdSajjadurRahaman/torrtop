@@ -1,4 +1,4 @@
-import { bytes, clean, duration, missing, pad, padStart, spaceProblem, speed, truncate, unfinished, width } from './format.js'
+import { bytes, clean, duration, matching, missing, pad, padStart, spaceProblem, speed, truncate, unfinished, width } from './format.js'
 import { effective, SLOW } from './limits.js'
 import { fileManager, shortPath } from './system.js'
 import {
@@ -20,6 +20,7 @@ export const HELP = [
   ['a', 'Add a magnet link, .torrent file or web address'],
   ['paste / drop', 'Pasting a link or dropping a file adds it directly'],
   ['up / down', 'Move through the list'],
+  ['/', 'Filter the list by name'],
   ['enter', 'Show or hide details'],
   ['p, space', 'Pause or resume'],
   ['w', 'Why is it slow? Shows the reason and what to do'],
@@ -27,8 +28,7 @@ export const HELP = [
   ['f', 'Choose which files to download'],
   ['s', 'Keep sharing after it finishes, on or off'],
   ['o', `Show the files in ${fileManager()}`],
-  ['r', 'Remove from the list'],
-  ['u', 'Undo removing, for 10 seconds'],
+  ['r, u', 'Remove from the list, or undo that for 10 seconds'],
   ['l', 'Change speed limits, or switch on slow mode'],
   ['t', 'Change colours'],
   ['q', 'Save and quit, or go on in the background']
@@ -381,6 +381,8 @@ export function render (ui, w, h) {
     return Array.from({ length: h }, (_, i) => fit(i === 0 ? 'Please make the window a little bigger.' : '', w))
   }
   const entries = ui.entries
+  const shown = matching(entries, ui.filter)
+  const current = shown[ui.index]
   const inner = w - 4
   const down = entries.reduce((n, e) => n + e.down, 0)
   const up = entries.reduce((n, e) => n + e.up, 0)
@@ -392,13 +394,25 @@ export function render (ui, w, h) {
     `${mark && paint(DIM, mark) + '   '}${bold(gradient(ui.theme, 0.2), `↓ ${speed(down)}`)}   ${paint(THEMES[ui.theme].up, `↑ ${speed(up)}`)}`, inner)}`, '']
   const foot = ['', `  ${ui.toast
     ? paint(ui.toast.bad ? BAD : GOOD, truncate(clean(ui.toast.text), inner))
-    : keys(entries.length
-      ? [['a', 'add'], ['p', ['paused', 'error'].includes(entries[ui.index].status) ? 'resume' : 'pause'], ['enter', 'details'], ['f', 'files'], ['r', 'remove'], ['?', 'help'], ['q', 'quit']]
+    : keys(ui.typing
+      ? [['enter', 'keep it'], ['esc', 'show all'], ['up/down', 'move']]
+      : entries.length && !current
+      ? [['/', 'change filter'], ['esc', 'show all'], ['a', 'add'], ['q', 'quit']]
+      : entries.length
+      ? [['a', 'add'], ['p', ['paused', 'error'].includes(current.status) ? 'resume' : 'pause'], ['enter', 'details'], ['f', 'files'], ['r', 'remove'], ['?', 'help'], ['q', 'quit']]
       : [['a', 'add'], ['t', 'colours'], ['?', 'help'], ['q', 'quit']])}`]
   const room = h - head.length - foot.length
   let body = []
 
-  if (!entries.length) {
+  if (ui.filter || ui.typing) {
+    const cursor = ui.typing ? Math.floor(ui.time * 2) % 2 ? paint(gradient(ui.theme, 0.3), '▏') : ' ' : ''
+    const count = paint(DIM, `${shown.length} of ${entries.length}${ui.typing ? '' : '   esc show all'}`)
+    head[2] = `  ${sides(`${paint(DIM, 'Filter  ')}${bold(TEXT, ending(ui.filter ?? '', inner - width(count) - 12))}${cursor}`, count, inner)}`
+    if (room >= 18) body.push('')
+  }
+  if (entries.length && !shown.length) {
+    body.push('', center(paint(DIM, 'Nothing in your list has that name'), w))
+  } else if (!entries.length) {
     const art = w >= 70
       ? LOGO.map((l, y) => center(gradientText(ui.theme, l, x => x / 45 + y / 12 - ui.time * 0.35), w))
       : [center(gradientText(ui.theme, 'T O R R E N T', i => i / 13 - ui.time * 0.35), w)]
@@ -415,14 +429,14 @@ export function render (ui, w, h) {
       body.push(`  ${sides('', paint(DIM, `peak ${speed(peak)}`), inner)}`, '')
     }
     const left = room - body.length
-    const detailRows = ui.details ? Math.max(1, left - Math.min(entries.length, tall ? 2 : 1) * 4) : 0
+    const detailRows = ui.details ? Math.max(1, left - Math.min(shown.length, tall ? 2 : 1) * 4) : 0
     const fitCards = Math.max(1, Math.floor((left - detailRows + 1) / 4))
-    ui.top = Math.max(0, Math.min(Math.max(ui.top, ui.index - fitCards + 1), ui.index, entries.length - fitCards))
-    const cards = entries.slice(ui.top, ui.top + fitCards).flatMap((e, i) => card(ui, e, ui.top + i === ui.index, w))
+    ui.top = Math.max(0, Math.min(Math.max(ui.top, ui.index - fitCards + 1), ui.index, shown.length - fitCards))
+    const cards = shown.slice(ui.top, ui.top + fitCards).flatMap((e, i) => card(ui, e, ui.top + i === ui.index, w))
     body.push(...cards)
-    const hidden = entries.length - ui.top - fitCards
-    if (ui.details) body.push(...details(ui, entries[ui.index], w, room - body.length))
-    else if (hidden > 0 && body.length) body[body.length - 1] = `  ${paint(DIM, `${hidden} more below`)}`
+    const hidden = shown.length - ui.top - fitCards
+    if (ui.details) body.push(...details(ui, current, w, room - body.length))
+    else if (hidden > 0 && body.length) body[body.length - 1] = `  ${paint(DIM, `${hidden} more below${ui.filter ? '' : ', / to filter'}`)}`
   }
   body = body.slice(0, room)
   while (body.length < room) body.push('')

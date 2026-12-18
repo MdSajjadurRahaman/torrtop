@@ -4,6 +4,7 @@ import path from 'node:path'
 import readline from 'node:readline'
 import { normalizeInput, STARTED } from './engine.js'
 import { working } from './background.js'
+import { matching } from './format.js'
 import { receive } from './inbox.js'
 import { ADVICE, limitText, readLimit, savedLimits } from './limits.js'
 import { notification, title, TITLE } from './notify.js'
@@ -26,7 +27,7 @@ export class App {
     this.inbox = inbox
     this.ui = {
       theme: THEME_NAMES[0], time: 0, entries: engine.entries, dir: engine.dir, index: 0, top: 0,
-      limits: engine.limits,
+      limits: engine.limits, filter: '', typing: false,
       details: false, modal: null, toast: null, history: [], pieces: e => this.pieces(e)
     }
     let saved = {}
@@ -42,7 +43,21 @@ export class App {
     this.unseen = 0 // downloads that finished since the last key
   }
 
-  get current () { return this.engine.entries[this.ui.index] }
+  // The position in the list counts only what the filter lets through.
+  get shown () { return matching(this.engine.entries, this.ui.filter) }
+  get current () { return this.shown[this.ui.index] }
+
+  // Whatever was selected stays selected when it is still there.
+  setFilter (text) {
+    const was = this.current
+    this.ui.filter = text
+    this.ui.index = Math.max(0, this.shown.indexOf(was))
+  }
+
+  select (entry) {
+    if (!this.shown.includes(entry)) { this.ui.filter = ''; this.ui.typing = false }
+    this.ui.index = this.shown.indexOf(entry)
+  }
 
   start () {
     const { stdin, stdout } = process
@@ -89,7 +104,7 @@ export class App {
     const ui = this.ui
     ui.time = (performance.now() - this.began) / 1000
     ui.entries = this.engine.entries
-    ui.index = Math.max(0, Math.min(ui.index, ui.entries.length - 1))
+    ui.index = Math.max(0, Math.min(ui.index, this.shown.length - 1))
     if (ui.toast && ui.toast.until < ui.time) ui.toast = null
     for (const e of ui.entries) e.eta = this.engine.eta(e)
     const lines = render(ui, process.stdout.columns || 80, process.stdout.rows || 24)
@@ -147,7 +162,7 @@ export class App {
     for (const item of items) {
       try {
         const entry = await this.engine.add(item, options)
-        if (entry) this.ui.index = this.engine.entries.indexOf(entry)
+        if (entry) this.select(entry)
       } catch (err) {
         failed.push(item)
         problem ??= err.message
@@ -223,7 +238,8 @@ export class App {
         const dropped = normalizeInput(line)
         m.folder = path.isAbsolute(dropped) ? dropped : m.folder + line
       } catch (err) { m.error = err.message }
-    } else if (m?.type === 'add') { m.text += text.replace(/[\r\n]+$/, ''); m.error = null } else if (!m && text.trim()) this.attempt(this.addAll(text))
+    } else if (m?.type === 'add') { m.text += text.replace(/[\r\n]+$/, ''); m.error = null } else if (!m && this.ui.typing && !/^\s*(magnet:|https?:|file:)/i.test(text)) this.setFilter(this.ui.filter + text.replace(/[\r\n]+/g, ' ').trimEnd())
+    else if (!m && text.trim()) this.attempt(this.addAll(text))
   }
 
   onKey (s, key) {
@@ -239,6 +255,8 @@ export class App {
     if (this.paste !== null) { this.paste += s ?? ''; return }
     if (key.ctrl && key.name === 'c') return this.quit()
     if (this.ui.modal) return this.onModalKey(s, key)
+
+    if (this.ui.typing) return this.onFilterKey(s, key)
 
     const e = this.current
     switch (key.name) {
@@ -260,10 +278,16 @@ export class App {
       }
     }
     if (s === '?' || s === 'h') { this.ui.modal = { type: 'help', top: 0 }; return }
+    if (s === '/') { this.ui.typing = this.engine.entries.length > 0; return }
+    if (key.name === 'escape') {
+      // One step back at a time: the details first, then the filter.
+      if (this.ui.details && e) this.ui.details = false
+      else this.setFilter('')
+      return
+    }
     if (!e) return
     switch (key.name) {
       case 'return': if (e.status === 'choosing') this.openFiles(e); else this.ui.details = !this.ui.details; return
-      case 'escape': this.ui.details = false; return
       case 'p': case 'space':
         if (e.status === 'choosing') this.openFiles(e)
         else if (['paused', 'error'].includes(e.status)) this.engine.resume(e)
@@ -280,6 +304,17 @@ export class App {
       case 'o': return this.reveal(e)
       case 'r': case 'x': case 'delete': case 'backspace': this.ui.modal = { type: 'remove', entry: e, index: 0 }
     }
+  }
+
+  onFilterKey (s, key) {
+    const { ui } = this
+    if (key.name === 'up') ui.index = Math.max(0, ui.index - 1)
+    else if (key.name === 'down') ui.index = Math.max(0, Math.min(ui.index + 1, this.shown.length - 1))
+    else if (key.name === 'escape') { ui.typing = false; this.setFilter('') }
+    else if (key.name === 'return') ui.typing = false
+    else if (key.name === 'backspace') this.setFilter([...ui.filter].slice(0, -1).join(''))
+    else if (key.ctrl && key.name === 'u') this.setFilter('')
+    else if (s && !key.ctrl && !key.meta && s >= ' ') this.setFilter(ui.filter + s)
   }
 
   onModalKey (s, key) {
@@ -418,7 +453,7 @@ export class App {
   async undo () {
     const entry = await this.engine.undo()
     if (!entry) return this.say('Nothing to undo')
-    this.ui.index = this.engine.entries.indexOf(entry)
+    this.select(entry)
     this.say(`Back in the list: ${entry.name}`)
   }
 

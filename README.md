@@ -22,7 +22,11 @@ torrent ~/Downloads/file.torrent --output ~/Movies
 
 Keep the quotes around magnet links. On Windows, use Windows Terminal for the best
 look. Run `torrent --help` for all options and
-press `?` in the app for all keys.
+press `?` in the app for all keys. If a download is slow or stands still, press `w` to
+see why and what to do.
+
+Three downloads run at the same time (change it with `--max`). One that gets no data for
+five minutes goes on looking, but lets the next in line start.
 
 ## Good to know
 

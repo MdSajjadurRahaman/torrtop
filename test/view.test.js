@@ -9,11 +9,14 @@ const entry = (status, extra = {}) => ({
   files: Array.from({ length: 40 }, (_, i) => ({ path: `d/f${i}`, length: 1e6, selected: i % 2 === 0, done: i === 0 })), ...extra
 })
 
+const why = { short: 'Nobody connected has the missing parts', title: 'The 6 people connected do not have the parts you need.', tip: 'Leave it open. It goes on when somebody with the rest comes along.' }
+const facts = { found: 8, connected: 6, useful: 0, trackers: 3, answered: 240, dht: 120, limit: 5e5, status: 'downloading' }
+
 test('every screen fills the window exactly, at any size', () => {
   const entries = ['metadata', 'choosing', 'queued', 'checking', 'downloading', 'paused', 'done', 'seeding', 'error'].map(s => entry(s))
   const rows = entries[0].files.map((file, i) => ({ file, i, on: true }))
   const modals = [null, { type: 'add', text: 'magnet:?'.repeat(40) }, { type: 'files', entry: entries[0], rows, index: 35 },
-    { type: 'remove', entry: entries[0], index: 1 }, { type: 'help' }]
+    { type: 'remove', entry: entries[0], index: 1 }, { type: 'help' }, { type: 'why', entry: { ...entries[0], why, facts } }]
   for (const [w, h] of [[30, 8], [50, 14], [80, 24], [140, 45], [250, 70]]) {
     for (const list of [[], entries]) {
       for (const details of [false, true]) {
@@ -46,7 +49,7 @@ test('the time left stays visible in narrow windows', () => {
     assert.match(line, /2\.00 MB\/s.*5m 0s left/, `${w} columns`)
     assert.ok(!line.includes('\u2026'), `${w} columns: ${line}`)
   }
-  assert.match(screen(140, 24).join('\n'), /4 peers/)
+  assert.match(screen(140, 24).join('\n'), /4 people/)
 })
 
 test('details show the piece map and files in a standard window', () => {
@@ -57,7 +60,7 @@ test('details show the piece map and files in a standard window', () => {
 
 test('every box fits with its closing line, at any height', () => {
   const modals = [{ type: 'add', text: '' }, { type: 'files', entry: entry('choosing'), rows: files(40), index: 35 },
-    { type: 'remove', entry: entry('done'), index: 1 }, { type: 'help' }]
+    { type: 'remove', entry: entry('done'), index: 1 }, { type: 'help' }, { type: 'why', entry: entry('downloading', { why, facts }) }]
   for (const h of [14, 16, 17, 18, 19, 24, 40]) {
     for (const modal of modals) assert.ok(screen(80, h, { modal: { ...modal } }).some(l => l.includes('\u2570')), `${modal.type} at ${h} rows`)
   }
@@ -79,4 +82,28 @@ test('the file list compares the size with the free space', () => {
   assert.doesNotMatch(at(2e9, files(3, { got: 5e8 })), /Not enough/, 'what is already here needs no more space')
   assert.doesNotMatch(at(0, files(3, { done: true })), /Not enough/)
   assert.doesNotMatch(at(undefined), /free/)
+})
+
+test('a download that stands still says why on its card', () => {
+  const stuck = entry('downloading', { down: 0, eta: Infinity, numPeers: 6, why, facts })
+  for (const w of [50, 80]) assert.match(screen(w, 24, { entries: [stuck] }).join('\n'), /Nobody connected has the missing parts/)
+  assert.match(screen(80, 24, { entries: [stuck] }).join('\n'), /w why/)
+  assert.doesNotMatch(screen(80, 24, { entries: [{ ...stuck, down: 1e6, eta: 60 }] }).join('\n'), /Nobody connected/)
+})
+
+test('the explanation shows the reason, the evidence and what to do', () => {
+  const at = (h, modal = {}) => screen(80, h, { modal: { type: 'why', entry: entry('downloading', { why, facts }), free: 212e9, ...modal } }).join('\n')
+  const text = at(24)
+  assert.match(text, /Why is it slow\?/)
+  assert.match(text, /The 6 people connected do not have the parts you need\./)
+  assert.match(text, /People +6 connected, 0 with parts you need/)
+  assert.match(text, /Trackers +last answer 4m 0s ago/)
+  assert.match(text, /Limit +500 KB\/s/)
+  assert.match(text, /Disk +212 GB free/)
+  assert.match(text, /Leave it open/)
+  assert.match(at(24, { entry: entry('downloading', { why, facts: { ...facts, found: 0, connected: 0 } }) }), /People +nobody found yet/)
+  assert.match(at(24, { free: 1e6 }), /Not enough space/)
+  assert.doesNotMatch(text, /Queue/)
+  assert.match(at(24, { entry: entry('downloading', { why, facts: { ...facts, gaveUpPlace: true } }) }), /Queue +the next in line may start meanwhile/)
+  for (const part of [/do not have the parts/, /Leave it open/, /any key/]) assert.match(at(14), part, 'the essentials stay in a small window')
 })

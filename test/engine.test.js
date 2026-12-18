@@ -424,3 +424,151 @@ test('long help scrolls, and other keys close it', t => {
   app.onKey('x', { name: 'x' })
   assert.equal(app.ui.modal, null)
 })
+
+// Starts a download of the demo torrent from one peer that will not help.
+async function stalled (t, address) {
+  const { make } = setup(t)
+  const engine = make()
+  const e = await engine.add(torrentPath)
+  e.peers = [address]
+  await engine.choose(e, e.files.map(() => true))
+  e.startedAt = Date.now() - 120_000
+  return { engine, e }
+}
+async function helper (t, start) {
+  const client = new WebTorrent(offline)
+  t.after(() => new Promise(resolve => client.destroy(resolve)))
+  await new Promise(resolve => start(client, resolve))
+  return `127.0.0.1:${client.torrentPort}`
+}
+
+test('sees that everybody makes us wait', async t => {
+  const address = await helper(t, (c, ready) => {
+    const seeding = c.seed(path.join(tmp, 'src', 'demo'), { announce: [], pieceLength: 32768 }, ready)
+    seeding.on('wire', wire => { wire.unchoke = () => {} }) // never lets anybody have a turn
+  })
+  const { engine, e } = await stalled(t, address)
+  await until(engine, () => engine.facts(e).useful === 1)
+  const facts = engine.facts(e)
+  assert.deepEqual([facts.found, facts.connected, facts.open], [1, 1, 0])
+})
+
+test('sees that nobody has the missing parts', async t => {
+  const address = await helper(t, (c, ready) => c.add(fs.readFileSync(torrentPath), { path: path.join(tmp, 'nothing'), announce: [] }, ready))
+  const { engine, e } = await stalled(t, address)
+  await until(engine, () => engine.facts(e).connected === 1)
+  assert.equal(engine.facts(e).useful, 0)
+})
+
+test('only counts people who have the chosen files', async t => {
+  const address = await helper(t, (c, ready) => c.seed(path.join(tmp, 'src', 'demo'), { announce: [], pieceLength: 32768 }, ready))
+  const { make } = setup(t)
+  const engine = make()
+  const e = await engine.add(torrentPath)
+  e.peers = [address]
+  await engine.choose(e, e.files.map(f => f.path.endsWith('c.txt')))
+  await until(engine, () => e.status === 'done')
+  assert.equal(engine.facts(e).connected, 0, 'nothing is left over from the run before')
+})
+
+test('sees that the people found do not answer', async t => {
+  const server = dgram.createSocket('udp4') // only to get a number that no TCP server uses
+  await new Promise(resolve => server.bind(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  const { engine, e } = await stalled(t, `127.0.0.1:${server.address().port}`)
+  await until(engine, () => engine.facts(e).found === 1)
+  assert.equal(engine.facts(e).connected, 0)
+})
+
+test('the card gets its reason every second, and w opens the explanation', async t => {
+  const address = await helper(t, (c, ready) => c.add(fs.readFileSync(torrentPath), { path: path.join(tmp, 'nothing2'), announce: [] }, ready))
+  const { engine, e } = await stalled(t, address)
+  await until(engine, () => /do not|does not/.test(e.why?.title))
+  const app = new App(engine, { settingsFile: path.join(engine.home, 'settings.json'), inbox: engine.home })
+  app.onKey('w', { name: 'w' })
+  assert.equal(app.ui.modal.type, 'why')
+  await until(engine, () => app.ui.modal.free > 0)
+  app.onKey('x', { name: 'x' })
+  assert.equal(app.ui.modal, null)
+})
+
+test('looking at the reason does not use up the question about files', async t => {
+  const { make } = setup(t)
+  const engine = make()
+  const app = new App(engine, { settingsFile: path.join(engine.home, 'settings.json'), inbox: engine.home })
+  const e = await engine.add(`magnet:?xt=urn:btih:${'c'.repeat(40)}`)
+  app.onKey('w', { name: 'w' })
+  e.status = 'choosing' // the details arrive while the box is open
+  e.files = [{ path: 'a', length: 1, selected: true, padding: false, done: false }]
+  app.onKey('x', { name: 'x' })
+  assert.equal(app.ui.modal?.type, 'files')
+})
+
+test('does not count this computer, which trackers list as well', async t => {
+  const { make } = setup(t)
+  const engine = make()
+  const e = await engine.add(`magnet:?xt=urn:btih:${'d'.repeat(40)}`)
+  await until(engine, () => engine.client.torrentPort)
+  const port = engine.client.torrentPort
+  e.torrent.emit('peer', `203.0.113.5:${port}`)
+  e.torrent.emit('peer', '203.0.113.5:999') // still listed from the last time the app ran
+  e.torrent.emit('peer', `[2001:db8::1]:${port}`)
+  assert.equal(engine.facts(e).found, 0)
+  e.torrent.emit('peer', '198.51.100.7:999')
+  assert.equal(engine.facts(e).found, 1)
+})
+
+test('a download that stands still lets the next one start, and keeps trying', async t => {
+  const nobody = await helper(t, (c, ready) => c.add(fs.readFileSync(torrentPath), { path: path.join(tmp, 'nothing3'), announce: [] }, ready))
+  const file = path.join(tmp, 'second.bin')
+  fs.writeFileSync(file, randomBytes(200_000))
+  let second
+  const somebody = await helper(t, (c, ready) => c.seed(file, { announce: [] }, s => { second = s.torrentFile; ready() }))
+  fs.writeFileSync(path.join(tmp, 'second.torrent'), second)
+
+  const { make } = setup(t, { max: 1, stallAfter: 2 })
+  const engine = make()
+  const a = await engine.add(torrentPath)
+  a.peers = [nobody]
+  await engine.choose(a, a.files.map(() => true))
+  const b = await engine.add(path.join(tmp, 'second.torrent'))
+  b.peers = [somebody]
+  await engine.choose(b, [true])
+  assert.equal(b.status, 'queued')
+  await until(engine, () => b.status === 'done')
+  assert.equal(a.status, 'downloading')
+  assert.ok(a.torrent, 'still connected')
+  assert.equal(engine.facts(a).gaveUpPlace, true)
+})
+
+test('a download holds its place while data arrives, and again when it comes back', async t => {
+  const { make } = setup(t, { max: 1, stallAfter: 100 })
+  const engine = make()
+  const e = engine.makeEntry({ hash: 'e'.repeat(40), name: 'e', status: 'downloading' })
+  engine.entries.push(e)
+  e.idle = 99
+  assert.equal(engine.active, 1)
+  e.torrent = { downloadSpeed: 0, uploadSpeed: 0, wires: [], announce: [] }
+  e.found = new Set()
+  engine.tick()
+  assert.equal(engine.active, 0)
+  e.torrent.downloadSpeed = 1000
+  engine.tick()
+  assert.equal(engine.active, 1)
+  e.torrent = null
+})
+
+test('a long list of dead torrents does not all run at once', t => {
+  const { make } = setup(t, { max: 3 })
+  const engine = make()
+  const dead = n => Array.from({ length: n }, (_, i) => Object.assign(engine.makeEntry({ hash: String(i).padStart(40, '0'), name: 'x', status: 'downloading' }), { idle: 9999 }))
+  const started = []
+  engine.launch = e => { e.status = 'checking'; started.push(e) }
+  const next = engine.makeEntry({ hash: 'f'.repeat(40), name: 'next', status: 'queued' })
+  engine.entries = [...dead(20), next]
+  engine.pump()
+  assert.equal(started.length, 0)
+  engine.entries = [...dead(19), next]
+  engine.pump()
+  assert.deepEqual(started, [next])
+})

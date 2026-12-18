@@ -145,8 +145,18 @@ export class App {
     if (this.ui.modal) return
     if (!entry.files.length) return this.say('Still finding out what is in this torrent', true)
     const rows = entry.files.map((file, i) => ({ file, i, on: file.selected })).filter(r => !r.file.padding)
-    const modal = this.ui.modal = { type: 'files', entry, rows, index: 0 }
-    freeSpace(entry.dir).then(free => { modal.free = free }, () => {}) // unknown: shown without it
+    this.showSpace({ type: 'files', entry, rows, index: 0 })
+  }
+
+  openWhy (entry) {
+    this.engine.review(entry)
+    this.showSpace({ type: 'why', entry })
+  }
+
+  // Opens a box that also tells how much space is free.
+  showSpace (modal) {
+    this.ui.modal = modal
+    freeSpace(modal.entry.dir).then(free => { modal.free = free }, () => {}) // unknown: shown without it
   }
 
   closeModal () {
@@ -154,7 +164,7 @@ export class App {
     this.ui.modal = null
     // Several torrents can arrive at once: ask about the next one.
     const asked = (this.asked ??= new Set())
-    if (was?.entry) asked.add(was.entry.hash)
+    if (was?.type === 'files') asked.add(was.entry.hash)
     const next = this.engine.entries.find(e => e.status === 'choosing' && !asked.has(e.hash))
     if (next) this.openFiles(next)
   }
@@ -221,6 +231,7 @@ export class App {
         else this.attempt(this.engine.pause(e))
         return
       case 'f': return this.openFiles(e)
+      case 'w': return this.openWhy(e)
       case 's':
         this.attempt(this.engine.toggleShare(e))
         this.say(e.share ? 'Will keep sharing after it finishes' : 'Stops sharing when it finishes')
@@ -240,6 +251,7 @@ export class App {
       else this.closeModal()
       return
     }
+    if (m.type === 'why') return this.closeModal()
     if (m.type === 'add') {
       if (m.busy) return
       m.error = null

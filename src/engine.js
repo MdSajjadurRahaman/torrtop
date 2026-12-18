@@ -9,10 +9,12 @@ import { missing, spaceProblem } from './format.js'
 import { guardUdp, publicTrackers } from './network.js'
 import { quarantine } from './quarantine.js'
 import { expandHome, freeSpace, inside, safePath, windows, writeAtomic } from './system.js'
+import { explain } from './why.js'
 
 guardUdp()
 
 const MAX_TORRENT_FILE = 50e6
+const MOST = 20 // downloads that may be open at once, including those that stand still
 const isPadding = p => /(^|[\\/])\.pad[\\/]/.test(p) || /_____padding_file_/.test(p)
 
 // Saves files under names that this system accepts.
@@ -79,11 +81,13 @@ async function load (text) {
  * done, seeding, error.
  */
 export class Engine extends EventEmitter {
-  constructor ({ home, dir, max = 3, share = false, down = -1, up = -1, unclean = false, client = {} }) {
+  constructor ({ home, dir, max = 3, stallAfter = 300, share = false, down = -1, up = -1, unclean = false, client = {} }) {
     super()
     this.home = home
     this.dir = path.resolve(dir)
     this.max = max
+    this.stallAfter = stallAfter // seconds without data before the next one may start
+    this.limit = down
     this.share = share
     this.entries = []
     this.closed = false
@@ -146,6 +150,7 @@ export class Engine extends EventEmitter {
       torrent: null,
       peers: [],
       history: [],
+      idle: 0, // seconds without data; not clock time, which jumps after sleep
       down: 0,
       up: 0
     }
@@ -211,8 +216,14 @@ export class Engine extends EventEmitter {
     return entry
   }
 
-  // Runs once the torrent is read and before it contacts anybody.
-  protect (t) {
+  // Trackers are checked once the torrent is read and before it contacts
+  // anybody. The rest is for explaining later how the search went.
+  protect (entry, t) {
+    entry.startedAt = Date.now()
+    entry.answeredAt = null
+    entry.found = new Set()
+    t.on('trackerAnnounce', () => { entry.answeredAt = Date.now() })
+    t.on('peer', peer => { if (entry.found.size < 1000) entry.found.add(peer) })
     t.once('infoHash', () => { t.announce = publicTrackers(t.announce) })
   }
 
@@ -220,7 +231,7 @@ export class Engine extends EventEmitter {
     entry.status = 'metadata'
     const t = this.client.add(entry.magnet, { path: entry.dir, deselect: true })
     entry.torrent = t
-    this.protect(t)
+    this.protect(entry, t)
     t.on('warning', () => {})
     t.on('error', err => this.fail(entry, err))
     t.on('metadata', () => {
@@ -370,14 +381,20 @@ export class Engine extends EventEmitter {
 
   // ---- running torrents ----
 
-  get active () {
-    return this.entries.filter(e => e.status === 'checking' || e.status === 'downloading').length
+  get running () {
+    return this.entries.filter(e => e.status === 'checking' || e.status === 'downloading')
   }
+
+  // One that stands still gives up its place in line, but goes on looking. When
+  // data arrives again it counts again, and nothing is stopped to make room.
+  gaveUpPlace (entry) { return entry.status === 'downloading' && entry.idle >= this.stallAfter }
+
+  get active () { return this.running.filter(e => !this.gaveUpPlace(e)).length }
 
   pump () {
     if (this.closed) return
     for (const e of this.entries) {
-      if (this.active >= this.max) break
+      if (this.active >= this.max || this.running.length >= Math.max(this.max, MOST)) break
       if (e.status === 'queued' && !e.stopping) this.launch(e)
     }
   }
@@ -406,8 +423,9 @@ export class Engine extends EventEmitter {
 
     const t = this.client.add(meta, { path: entry.dir, store: Store, deselect: true, bitfield, strategy: 'rarest' })
     entry.torrent = t
+    entry.idle = 0
     entry.baseUploaded = entry.uploaded
-    this.protect(t)
+    this.protect(entry, t)
     t.on('warning', () => {})
     t.on('error', err => this.fail(entry, err))
     t.on('verified', () => { entry.dirty = true })
@@ -520,13 +538,47 @@ export class Engine extends EventEmitter {
     entry.got = entry.files.reduce((n, f) => n + (f.selected ? f.got : 0), 0)
   }
 
+  /** What explain() needs to say why a download is not faster. */
+  facts (entry) {
+    const t = entry.torrent
+    const seconds = since => since ? (Date.now() - since) / 1000 : null
+    const wires = t?.wires ?? []
+    const helpful = wires.filter(wantedFrom(entry))
+    return {
+      status: entry.status,
+      error: entry.error,
+      gaveUpPlace: this.gaveUpPlace(entry),
+      down: entry.down,
+      total: this.entries.reduce((n, e) => n + e.down, 0),
+      limit: this.limit,
+      max: this.max,
+      age: t ? seconds(entry.startedAt) : 0,
+      found: t ? Math.max(others(entry.found, this.client.torrentPort), wires.length) : 0,
+      connected: wires.length,
+      useful: helpful.length,
+      open: helpful.filter(w => !w.peerChoking).length,
+      // The others need browser technology that is switched off here.
+      trackers: (t?.announce ?? []).filter(url => /^(https?|udp):/.test(url)).length,
+      answered: t ? seconds(entry.answeredAt) : null,
+      dht: this.client.dht && t && !t.private ? this.client.dht.toJSON().nodes.length : null
+    }
+  }
+
+  review (entry) {
+    entry.facts = this.facts(entry)
+    entry.why = explain(entry.facts)
+  }
+
   tick () {
+    for (const e of this.entries) this.sample(e)
     for (const e of this.entries) {
-      this.sample(e)
       if (e.status === 'downloading') {
         e.history.push(e.down)
         if (e.history.length > 400) e.history.shift()
+        e.idle = e.down > 0 ? 0 : e.idle + 1
+        if (e.idle === this.stallAfter) this.pump()
       }
+      this.review(e)
     }
     this.ticks = (this.ticks ?? 0) + 1
     if (this.ticks % 10 === 0 && this.entries.some(e => e.torrent)) {
@@ -561,6 +613,32 @@ export class Engine extends EventEmitter {
       new Promise(resolve => { timer = setTimeout(resolve, 3000) })
     ])
     clearTimeout(timer)
+  }
+}
+
+// How many of these addresses are other people. Trackers list this computer too,
+// under its public address and our port, and sometimes from earlier runs as well.
+function others (found, ownPort) {
+  const split = [...found].map(address => {
+    const at = String(address).lastIndexOf(':')
+    return [String(address).slice(0, at), Number(String(address).slice(at + 1))]
+  })
+  const own = new Set(split.filter(([, port]) => port === ownPort).map(([host]) => host))
+  return split.filter(([host]) => !own.has(host)).length
+}
+
+// Tells whether a connected person has any of the parts that are still needed.
+function wantedFrom (entry) {
+  const t = entry.torrent
+  if (!t?.ready || entry.status !== 'downloading') return () => false
+  const needed = new Set()
+  t.files.forEach((f, i) => {
+    if (!entry.files[i].selected || !f.length) return
+    for (let p = f._startPiece; p <= f._endPiece; p++) if (!t.bitfield.get(p)) needed.add(p)
+  })
+  return wire => {
+    for (const p of needed) if (wire.peerPieces.get(p)) return true
+    return false
   }
 }
 

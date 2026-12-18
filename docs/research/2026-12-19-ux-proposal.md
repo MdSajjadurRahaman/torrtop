@@ -1,7 +1,8 @@
 # User research and UX proposal
 
-19 December 2026, based on version 0.1.0 (commit 97a4c5c). Part 1 and the space check from part 2
-have been built since. The rest has not.
+19 December 2026, based on version 0.1.0 (commit 97a4c5c). Part 1, the space check from part 2,
+"Why is it slow?" and stalled downloads giving up their place have been built since.
+The rest has not.
 
 ## Summary
 
@@ -106,7 +107,7 @@ The card replaces "stalled" with a reason, and `w` opens the explanation:
 Reasons to cover: nobody found, nobody has the missing parts, everyone is making us wait, trackers
 not answering, your own speed limit, disk nearly full, and a magnet link whose details nobody has
 sent. WebTorrent exposes what is needed, but some of it through internals that may change, and the
-app hides warnings today (`src/engine.js:211` and `388`). When the cause is unclear, say so.
+app hides warnings today. When the cause is unclear, say so.
 
 ### 2. Play while downloading (medium)
 

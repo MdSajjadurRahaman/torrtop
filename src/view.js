@@ -21,6 +21,7 @@ export const HELP = [
   ['up / down', 'Move through the list'],
   ['enter', 'Show or hide details'],
   ['p, space', 'Pause or resume'],
+  ['w', 'Why is it slow? Shows the reason and what to do'],
   ['f', 'Choose which files to download'],
   ['s', 'Keep sharing after it finishes, on or off'],
   ['o', `Show the files in ${fileManager()}`],
@@ -135,14 +136,17 @@ function statusLine (ui, e, w) {
   const sep = paint(FAINT, '  ·  ')
   const d = text => paint(DIM, text)
   const amount = `${bytes(e.got)} of ${bytes(e.size)}`
-  const peers = `${e.numPeers ?? 0} ${e.numPeers === 1 ? 'peer' : 'peers'}`
+  const peers = `${e.numPeers ?? 0} ${e.numPeers === 1 ? 'person' : 'people'}`
+  const hint = `${bold(TEXT, 'w')} ${d('why')}`
   const spin = paint(wave(ui.theme, ui.time), SPINNER[Math.floor(ui.time * 10) % SPINNER.length])
   switch (e.status) {
-    case 'metadata': return `${spin} ${d(LABEL.metadata)}${sep}${d(peers)}`
+    case 'metadata': return parts([`${spin} ${d(LABEL.metadata)}`, d(e.why?.short ?? peers), hint], w)
     case 'checking': return `${spin} ${d(LABEL.checking)}`
     case 'choosing': return paint(gradient(ui.theme, 0.5), LABEL.choosing) + d('  (press enter)')
     case 'downloading':
-      if (!e.down && !e.numPeers) return `${spin} ${d('Looking for peers')}${sep}${d(amount)}`
+      if (!e.down && (e.eta === Infinity || !e.numPeers)) {
+        return parts([`${spin} ${d(e.why?.short ?? 'Looking for people')}`, d(amount), hint], w)
+      }
       return parts([
         bold(gradient(ui.theme, 0.2), `↓ ${speed(e.down)}`), d(e.eta === Infinity ? 'stalled' : `${duration(e.eta)} left`),
         d(amount), d(peers), paint(THEMES[ui.theme].up, `↑ ${speed(e.up)}`)
@@ -206,6 +210,39 @@ function box (ui, title, body, w, tight) {
   ]
 }
 
+// Breaks plain text into lines of at most w columns.
+function wrap (text, w) {
+  const lines = ['']
+  for (const word of clean(text).split(' ')) {
+    const longer = lines.at(-1) ? `${lines.at(-1)} ${word}` : word
+    if (width(longer) <= w) lines[lines.length - 1] = longer
+    else lines.push(truncate(word, w))
+  }
+  return lines.filter(Boolean)
+}
+
+// What is known, for the box that explains why a download is slow.
+function evidence (e, free) {
+  const f = e.facts
+  const rows = []
+  if (['metadata', 'downloading'].includes(f.status)) {
+    rows.push(['People', !f.connected
+      ? f.found ? `${f.found} found, none connected` : 'nobody found yet'
+      : `${f.connected} connected${f.status === 'downloading' ? `, ${f.useful} with parts you need` : ''}`])
+    rows.push(['Trackers', !f.trackers
+      ? 'none that work here'
+      : f.answered === null ? `${f.trackers}, no answer yet` : `last answer ${duration(f.answered)} ago`])
+    if (f.dht !== null) rows.push(['Helpers', `${f.dht} other computers that help to find people`])
+    if (f.gaveUpPlace) rows.push(['Queue', 'the next in line may start meanwhile'])
+    if (f.limit >= 0) rows.push(['Limit', `${speed(f.limit)} for all downloads together`])
+  }
+  if (free !== undefined && !['done', 'seeding'].includes(f.status)) {
+    const problem = spaceProblem(missing(e.files.filter(file => file.selected)), free)
+    rows.push(['Disk', problem ?? `${bytes(free)} free`, problem && BAD])
+  }
+  return rows.map(([k, v, color]) => paint(DIM, pad(k, 10)) + paint(color || TEXT, v))
+}
+
 const keys = pairs => pairs.map(([k, v]) => `${bold(TEXT, k)} ${paint(DIM, v)}`).join('   ')
 
 function modalBox (ui, w, h) {
@@ -243,6 +280,19 @@ function modalBox (ui, w, h) {
       sides(paint(DIM, `${on.length} of ${m.rows.length} files`), bold(TEXT, size) + (m.free === undefined ? '' : paint(DIM, `, ${bytes(m.free)} free`)), inner),
       problem ? paint(BAD, truncate(problem, inner)) : '',
       keys([['space', 'tick'], ['a', 'all or none'], ['enter', 'download'], ['esc', 'later']])
+    ], bw, tight)
+  }
+  if (m.type === 'why') {
+    const { title, tip } = m.entry.why
+    const reason = wrap(title, inner).map(l => bold(TEXT, l))
+    const advice = wrap(tip, inner).map(l => paint(GOOD, l))
+    const close = keys([['any key', 'close']])
+    // In a small window the reason and the advice matter more than the evidence.
+    const room = space - reason.length - advice.length - 1
+    const rows = evidence(m.entry, m.free).slice(0, Math.max(0, room - 3))
+    const gap = room >= rows.length + 3 ? [''] : []
+    return box(ui, 'Why is it slow?', [
+      ...reason, ...gap, ...rows, ...(rows.length ? gap : []), ...advice, ...gap, close
     ], bw, tight)
   }
   if (m.type === 'remove') {

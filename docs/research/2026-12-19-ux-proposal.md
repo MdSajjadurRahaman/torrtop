@@ -120,7 +120,8 @@ Press `v` on a video or audio file to open it in mpv, VLC or the default player.
 - Keep the torrent open until playback ends. Today it closes when the download finishes
   (`src/engine.js:431`).
 - Ask for parts in order only while playing, because some users say this harms sharing.
-- Seeking in mpv and VLC should work, but has not been tested.
+- Seeking works in VLC 3.0.24 on macOS, tested with MKV and MP4 files that were still downloading.
+  mpv, IINA, Windows and Linux have not been tested.
 
 ### 3. Keep downloading after closing (large, later)
 

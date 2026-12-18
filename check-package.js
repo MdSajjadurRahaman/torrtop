@@ -6,7 +6,6 @@ import { execFileSync } from 'node:child_process'
 import { once } from 'node:events'
 import fs from 'node:fs'
 import http from 'node:http'
-import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -34,7 +33,8 @@ try {
 
   const installed = fs.readdirSync(path.join(app, 'node_modules'))
   assert.ok(!installed.includes('webtorrent') && !installed.includes('cross-fetch-ponyfill'), 'these must be built in')
-  createRequire(path.join(app, 'node_modules', 'torrtop', 'dist', 'cli.js'))('fs-native-extensions')
+  // In a process of its own: Windows cannot delete a native file that is loaded.
+  execFileSync(process.execPath, ['-e', "require('fs-native-extensions')"], { cwd: path.join(app, 'node_modules', 'torrtop') })
 
   await once(server, 'listening')
   const { port } = server.address()

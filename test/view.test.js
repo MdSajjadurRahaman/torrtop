@@ -185,3 +185,27 @@ test('a filtered list shows what matches and how to get out', () => {
     }
   }
 })
+
+const bottom = (w, e, extra) => screen(w, 24, { entries: [e], ...extra }).at(-1).trim()
+const video = { files: [{ path: 'film.mkv', length: 1e9, selected: true, done: true }] }
+
+test('the bottom line shows the keys that suit the chosen torrent', () => {
+  assert.equal(bottom(80, entry('downloading')), 'a add   p pause   enter details   f files   r remove   ? help   q quit')
+  for (const status of ['paused', 'error']) assert.match(bottom(80, entry(status)), /p resume/)
+  assert.equal(bottom(80, entry('done', video)), 'a add   v play   o show   enter details   r remove   ? help   q quit')
+  assert.doesNotMatch(bottom(140, entry('done')), /play|pause/, 'nothing to play, and nothing to pause')
+  assert.doesNotMatch(bottom(140, entry('done', { files: [{ ...video.files[0], selected: false }] })), /play/)
+  assert.match(bottom(140, entry('seeding', video)), /p pause.*v play.*o show/)
+  assert.match(bottom(80, entry('choosing')), /enter choose files/)
+  assert.doesNotMatch(bottom(140, entry('choosing')), /pause|details|f files/)
+  assert.doesNotMatch(bottom(140, entry('metadata', { files: [] })), /f files/)
+})
+
+test('the bottom line keeps help and quit, and never cuts a label', () => {
+  const statuses = ['metadata', 'choosing', 'queued', 'checking', 'downloading', 'paused', 'done', 'seeding', 'error']
+  for (let w = 50; w <= 140; w++) {
+    for (const status of statuses) assert.match(bottom(w, entry(status, video)), /^a add   .*\? help   q quit$/, `${status} at ${w} columns`)
+    assert.match(bottom(w, entry('done'), { filter: 'zzz' }), /esc show all.*q quit$/, `no match at ${w} columns`)
+  }
+  assert.match(bottom(140, entry('downloading')), /\/ filter   l limits   \? help/)
+})

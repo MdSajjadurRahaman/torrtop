@@ -1,5 +1,6 @@
 import { bytes, clean, duration, matching, missing, pad, padStart, spaceProblem, speed, truncate, unfinished, width } from './format.js'
 import { effective, SLOW } from './limits.js'
+import { playable } from './player.js'
 import { fileManager, shortPath } from './system.js'
 import {
   BAD, DIM, FAINT, GOOD, RESET, TEXT, THEMES, bg, bold, fg, gradient, gradientText, mix, paint, wave
@@ -249,6 +250,30 @@ function evidence (e, free) {
 
 const keys = pairs => pairs.map(([k, v]) => `${bold(TEXT, k)} ${paint(DIM, v)}`).join('   ')
 
+// Leaves out whole keys when there is no room for all of them. The third value
+// of each is its rank: the lowest ones get a place first.
+function keysThatFit (list, w) {
+  const chosen = new Set()
+  for (const item of [...list].sort((a, b) => a[2] - b[2])) {
+    chosen.add(item)
+    if (width(keys(list.filter(i => chosen.has(i)))) > w) chosen.delete(item)
+  }
+  return keys(list.filter(i => chosen.has(i)))
+}
+
+// The keys for the bottom line that do something for this torrent.
+function keysFor (e) {
+  const finished = ['done', 'seeding'].includes(e.status)
+  const choosing = e.status === 'choosing'
+  const list = [['a', 'add', 2]]
+  if (e.status !== 'done' && !choosing) list.push(['p', ['paused', 'error'].includes(e.status) ? 'resume' : 'pause', finished ? 7 : 3])
+  if (finished && e.files.some(f => f.selected && playable(f.path))) list.push(['v', 'play', 3])
+  if (finished) list.push(['o', 'show', 4])
+  list.push(['enter', choosing ? 'choose files' : 'details', choosing ? 3 : 5])
+  if (!finished && !choosing && e.files.length) list.push(['f', 'files', 6])
+  return [...list, ['r', 'remove', 6], ['/', 'filter', 8], ['l', 'limits', 9], ['?', 'help', 1], ['q', 'quit', 0]]
+}
+
 // Shows the end of a text that is too long, for where people type or read paths.
 function ending (text, w) {
   let shown = clean(text)
@@ -394,13 +419,13 @@ export function render (ui, w, h) {
     `${mark && paint(DIM, mark) + '   '}${bold(gradient(ui.theme, 0.2), `↓ ${speed(down)}`)}   ${paint(THEMES[ui.theme].up, `↑ ${speed(up)}`)}`, inner)}`, '']
   const foot = ['', `  ${ui.toast
     ? paint(ui.toast.bad ? BAD : GOOD, truncate(clean(ui.toast.text), inner))
-    : keys(ui.typing
-      ? [['enter', 'keep it'], ['esc', 'show all'], ['up/down', 'move']]
-      : entries.length && !current
-      ? [['/', 'change filter'], ['esc', 'show all'], ['a', 'add'], ['q', 'quit']]
+    : keysThatFit(ui.typing
+      ? [['enter', 'keep it', 0], ['esc', 'show all', 1], ['up/down', 'move', 2]]
+      : current
+      ? keysFor(current)
       : entries.length
-      ? [['a', 'add'], ['p', ['paused', 'error'].includes(current.status) ? 'resume' : 'pause'], ['enter', 'details'], ['f', 'files'], ['r', 'remove'], ['?', 'help'], ['q', 'quit']]
-      : [['a', 'add'], ['t', 'colours'], ['?', 'help'], ['q', 'quit']])}`]
+      ? [['/', 'change filter', 2], ['esc', 'show all', 1], ['a', 'add', 3], ['q', 'quit', 0]]
+      : [['a', 'add', 0], ['t', 'colours', 3], ['?', 'help', 2], ['q', 'quit', 1]], inner)}`]
   const room = h - head.length - foot.length
   let body = []
 

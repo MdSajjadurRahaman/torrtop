@@ -2,30 +2,44 @@ import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import readline from 'node:readline'
-import { freeSpace, revealCommand } from './system.js'
+import { normalizeInput, STARTED } from './engine.js'
+import { working } from './background.js'
+import { receive } from './inbox.js'
+import { ADVICE, limitText, readLimit, savedLimits } from './limits.js'
+import { notification, title, TITLE } from './notify.js'
+import { openCommand, playable, playerFor } from './player.js'
+import { folderProblem, freeSpace, revealCommand } from './system.js'
 import { THEME_NAMES } from './theme.js'
 import { render } from './view.js'
 
-const ENTER = '\x1b[?1049h\x1b[?25l\x1b[?2004h'
-const LEAVE = '\x1b[?2004l\x1b[?25h\x1b[?1049l\x1b[0m'
+const ENTER = TITLE.save + '\x1b[?1049h\x1b[?25l\x1b[?2004h'
+const FOLDERS = 5 // how many recent folders to remember
+const LEAVE = '\x1b[?2004l\x1b[?25h\x1b[?1049l\x1b[0m' + TITLE.restore
 
 /** Keyboard handling and the draw loop. Everything visible comes from view.js. */
 export class App {
-  constructor (engine, { settingsFile, inbox }) {
+  constructor (engine, { settingsFile, inbox, given = [], limits, open, playerFor: find = playerFor }) {
+    this.open = open ?? ((...args) => this.run(...args))
+    this.playerFor = find
     this.engine = engine
     this.settingsFile = settingsFile
     this.inbox = inbox
     this.ui = {
       theme: THEME_NAMES[0], time: 0, entries: engine.entries, dir: engine.dir, index: 0, top: 0,
+      limits: engine.limits,
       details: false, modal: null, toast: null, history: [], pieces: e => this.pieces(e)
     }
-    try {
-      const { theme } = JSON.parse(fs.readFileSync(settingsFile, 'utf8'))
-      if (THEME_NAMES.includes(theme)) this.ui.theme = theme
-    } catch {}
+    let saved = {}
+    try { saved = JSON.parse(fs.readFileSync(settingsFile, 'utf8')) ?? {} } catch {}
+    if (THEME_NAMES.includes(saved.theme)) this.ui.theme = saved.theme
+    this.folders = Array.isArray(saved.folders) ? saved.folders.filter(f => typeof f === 'string' && path.isAbsolute(f)).slice(0, FOLDERS) : []
+    // Limits that only count for this run are used, but not saved.
+    this.savedLimits = { down: -1, up: -1, ...savedLimits(saved, []) }
+    engine.setLimits(savedLimits(limits ?? saved, given))
     this.screen = []
     this.paste = null
     this.burst = null
+    this.unseen = 0 // downloads that finished since the last key
   }
 
   get current () { return this.engine.entries[this.ui.index] }
@@ -51,7 +65,7 @@ export class App {
     stdout.on('resize', () => { this.screen = []; this.draw() })
 
     this.engine.on('choose', e => this.openFiles(e))
-    this.engine.on('finished', e => { stdout.write('\x07'); this.say(`Finished: ${e.name}`) })
+    this.engine.on('finished', e => this.finished(e))
     this.engine.on('warning', text => this.say(text, true))
     this.began = performance.now()
     this.frames = setInterval(() => this.draw(), 100)
@@ -82,11 +96,33 @@ export class App {
     let out = ''
     lines.forEach((line, i) => { if (line !== this.screen[i]) out += `\x1b[${i + 1};1H${line}` })
     this.screen = lines
+    const name = title(ui.entries, this.unseen)
+    if (name !== this.title) out += `\x1b]2;${name}\x07`
+    this.title = name
     // The wrapper asks the terminal to show the whole frame at once.
     if (out) process.stdout.write(`\x1b[?2026h${out}\x1b[?2026l`)
   }
 
-  say (text, bad = false) { this.ui.toast = { text, bad, until: this.ui.time + 5 } }
+  saveSettings () {
+    try {
+      fs.writeFileSync(this.settingsFile, JSON.stringify({ theme: this.ui.theme, ...this.savedLimits, folders: this.folders }))
+    } catch { this.say('Could not save your settings', true) }
+  }
+
+  say (text, bad = false, seconds = 5) { this.ui.toast = { text, bad, until: this.ui.time + seconds } }
+
+  // Stays until somebody presses a key, because they may be away.
+  finished (entry) {
+    if (this.restored) return
+    this.unseen++
+    this.say(this.unseen > 1 ? `${this.unseen} finished, the last one: ${entry.name}` : `Finished: ${entry.name}`, false, Infinity)
+    process.stdout.write(notification(`Finished: ${entry.name}`))
+  }
+
+  seen () {
+    this.unseen = 0
+    if (this.ui.toast?.until === Infinity) this.ui.toast.until = this.ui.time + 5
+  }
 
   attempt (promise) { return Promise.resolve(promise).catch(err => this.say(err.message, true)) }
 
@@ -124,28 +160,14 @@ export class App {
 
   // Links handed over by a second "torrent <link>" command.
   readInbox () {
-    let names = []
-    try { names = fs.readdirSync(this.inbox).filter(n => n.endsWith('.txt')) } catch { return }
-    for (const name of names) {
-      const file = path.join(this.inbox, name)
-      try {
-        const text = fs.readFileSync(file, 'utf8')
-        fs.rmSync(file)
-        // The other command sends its links together with its own options.
-        let message
-        try { message = JSON.parse(text) } catch {}
-        if (!Array.isArray(message?.items)) message = { items: text } // plain lines, as older versions sent
-        const { items, ...options } = message
-        this.attempt(this.addAll(items, options))
-      } catch {}
-    }
+    for (const { items, options } of receive(this.inbox)) this.attempt(this.addAll(items, options))
   }
 
   openFiles (entry) {
     if (this.ui.modal) return
     if (!entry.files.length) return this.say('Still finding out what is in this torrent', true)
     const rows = entry.files.map((file, i) => ({ file, i, on: file.selected })).filter(r => !r.file.padding)
-    this.showSpace({ type: 'files', entry, rows, index: 0 })
+    this.showSpace({ type: 'files', entry, rows, index: 0, dir: entry.dir, editing: false })
   }
 
   openWhy (entry) {
@@ -156,7 +178,11 @@ export class App {
   // Opens a box that also tells how much space is free.
   showSpace (modal) {
     this.ui.modal = modal
-    freeSpace(modal.entry.dir).then(free => { modal.free = free }, () => {}) // unknown: shown without it
+    modal.free = undefined
+    const dir = modal.dir ?? modal.entry.dir
+    freeSpace(dir).then(free => {
+      if (dir === (modal.dir ?? modal.entry.dir)) modal.free = free // else another was chosen meanwhile
+    }, () => {}) // unknown: shown without it
   }
 
   closeModal () {
@@ -190,10 +216,18 @@ export class App {
 
   onPaste (text) {
     const m = this.ui.modal
-    if (m?.type === 'add') { m.text += text.replace(/[\r\n]+$/, ''); m.error = null } else if (!m && text.trim()) this.attempt(this.addAll(text))
+    if (m?.editing) {
+      const line = text.replace(/[\r\n]+/g, '')
+      m.error = null
+      try {
+        const dropped = normalizeInput(line)
+        m.folder = path.isAbsolute(dropped) ? dropped : m.folder + line
+      } catch (err) { m.error = err.message }
+    } else if (m?.type === 'add') { m.text += text.replace(/[\r\n]+$/, ''); m.error = null } else if (!m && text.trim()) this.attempt(this.addAll(text))
   }
 
   onKey (s, key) {
+    this.seen()
     if (this.burst !== null) return
     if (key.name === 'paste-start') { this.paste = ''; return }
     if (key.name === 'paste-end') {
@@ -210,12 +244,18 @@ export class App {
     switch (key.name) {
       case 'up': case 'k': this.ui.index--; return
       case 'down': case 'j': this.ui.index++; return
-      case 'q': return this.quit()
+      case 'q': return this.askQuit()
       case 'a': this.ui.modal = { type: 'add', text: '' }; return
       case 't': {
         this.ui.theme = THEME_NAMES[(THEME_NAMES.indexOf(this.ui.theme) + 1) % THEME_NAMES.length]
         this.say(`Colours: ${this.ui.theme}`)
-        try { fs.writeFileSync(this.settingsFile, JSON.stringify({ theme: this.ui.theme })) } catch {}
+        this.saveSettings()
+        return
+      }
+      case 'u': return this.undo()
+      case 'l': {
+        const { down, up, slow } = this.engine.limits
+        this.ui.modal = { type: 'limits', index: 0, down: limitText(down), up: limitText(up), slow }
         return
       }
     }
@@ -232,6 +272,7 @@ export class App {
         return
       case 'f': return this.openFiles(e)
       case 'w': return this.openWhy(e)
+      case 'v': return this.askPlay(e)
       case 's':
         this.attempt(this.engine.toggleShare(e))
         this.say(e.share ? 'Will keep sharing after it finishes' : 'Stops sharing when it finishes')
@@ -243,6 +284,7 @@ export class App {
 
   onModalKey (s, key) {
     const m = this.ui.modal
+    if (m.editing) return this.onFolderKey(m, s, key)
     if (key.name === 'escape') return this.closeModal()
     const move = n => { const len = m.rows?.length ?? 3; m.index = (m.index + n + len) % len }
     if (m.type === 'help') {
@@ -252,6 +294,12 @@ export class App {
       return
     }
     if (m.type === 'why') return this.closeModal()
+    if (m.type === 'quit') {
+      // Esc and q in quick succession arrive as alt+q, and esc means stay.
+      if (!key.meta && (key.name === 'q' || key.name === 'return')) return this.quit()
+      if (!key.meta && key.name === 'b' && working(this.engine.entries)) return this.quit({ background: true })
+      return this.closeModal()
+    }
     if (m.type === 'add') {
       if (m.busy) return
       m.error = null
@@ -271,27 +319,107 @@ export class App {
       else if (s && !key.ctrl && !key.meta && s >= ' ') m.text += s
       return
     }
+    if (m.type === 'limits') return this.onLimitsKey(m, s, key, move)
     if (key.name === 'up' || key.name === 'k') return move(-1)
     if (key.name === 'down' || key.name === 'j') return move(1)
+    if (m.type === 'play') {
+      if (key.name !== 'return') return
+      this.closeModal()
+      return this.attempt(this.play(m.entry, m.rows[m.index].i))
+    }
     if (m.type === 'files') {
       m.error = null
       if (key.name === 'space') m.rows[m.index].on = !m.rows[m.index].on
       else if (key.name === 'a') {
         const on = !m.rows.every(r => r.on)
         for (const r of m.rows) r.on = on
+      } else if (key.name === 'tab') {
+        if (!this.engine.canMove(m.entry)) { m.error = STARTED; return }
+        m.editing = true
+        m.folder = m.dir
+        // The usual folder first, then the ones used lately.
+        m.recent = [...new Set([m.dir, this.engine.dir, ...this.folders])]
       } else if (key.name === 'return') {
         if (!m.rows.some(r => r.on)) { m.error = 'Tick at least one file'; return }
         const chosen = m.entry.files.map(() => false)
         for (const r of m.rows) chosen[r.i] = r.on
-        this.attempt(this.engine.choose(m.entry, chosen))
+        this.attempt(this.engine.choose(m.entry, chosen, { dir: m.dir }))
+        this.rememberFolder(m.dir)
         this.closeModal()
       }
       return
     }
     if (key.name === 'return') {
-      if (m.index < 2) this.attempt(this.engine.remove(m.entry, { deleteFiles: m.index === 1 }))
+      if (m.index < 2) this.removeEntry(m.entry, m.index === 1)
       this.closeModal()
     }
+  }
+
+  onFolderKey (m, s, key) {
+    m.error = null
+    if (key.name === 'escape') m.editing = false
+    else if (key.name === 'return' || key.name === 'tab') {
+      // A plain name is a folder inside the usual one.
+      let dir = this.engine.dir
+      try {
+        if (m.folder.trim()) dir = path.resolve(dir, normalizeInput(m.folder))
+        m.error = folderProblem(dir)
+      } catch (err) { m.error = err.message }
+      if (m.error) return
+      m.editing = false
+      m.dir = dir
+      this.showSpace(m)
+    } else if (key.name === 'up' || key.name === 'down') {
+      const step = key.name === 'up' ? -1 : 1
+      const at = Math.max(0, m.recent.indexOf(m.folder))
+      m.folder = m.recent[(at + step + m.recent.length) % m.recent.length]
+    } else if (key.name === 'backspace') m.folder = [...m.folder].slice(0, -1).join('')
+    else if (key.ctrl && key.name === 'u') m.folder = ''
+    else if (s && !key.ctrl && !key.meta && s >= ' ') m.folder += s
+  }
+
+  rememberFolder (dir) {
+    if (dir === this.engine.dir || dir === this.folders[0]) return
+    this.folders = [dir, ...this.folders.filter(f => f !== dir)].slice(0, FOLDERS)
+    this.saveSettings()
+  }
+
+  onLimitsKey (m, s, key, move) {
+    const way = ['down', 'up'][m.index]
+    m.error = null
+    if (key.name === 'up') move(-1)
+    else if (key.name === 'down' || key.name === 'tab') move(1)
+    else if (s === 's' || (!way && key.name === 'space')) m.slow = !m.slow
+    else if (key.name === 'return') {
+      const limits = { down: readLimit(m.down), up: readLimit(m.up), slow: m.slow }
+      if (limits.down === null || limits.up === null) {
+        m.index = limits.down === null ? 0 : 1
+        m.error = ADVICE
+        return
+      }
+      this.engine.setLimits(limits)
+      this.savedLimits = limits
+      this.say(m.slow ? 'Slow mode is on' : 'Speed limits changed')
+      this.saveSettings()
+      this.closeModal()
+    } else if (way && key.name === 'backspace') m[way] = m[way].slice(0, -1)
+    else if (way && key.ctrl && key.name === 'u') m[way] = ''
+    else if (way && !key.ctrl && !key.meta && /^[\d.kmg]$/i.test(s ?? '') && m[way].length < 12) m[way] += s
+  }
+
+  removeEntry (entry, deleteFiles) {
+    this.attempt(this.engine.removeLater(entry, { deleteFiles }))
+    const seconds = this.engine.undoFor
+    const what = deleteFiles ? `Its files are deleted in ${seconds} seconds` : 'Its files stay'
+    // The name goes last, because a long one is cut off.
+    this.say(`Removed, press u to undo. ${what}: ${entry.name}`, false, seconds)
+  }
+
+  async undo () {
+    const entry = await this.engine.undo()
+    if (!entry) return this.say('Nothing to undo')
+    this.ui.index = this.engine.entries.indexOf(entry)
+    this.say(`Back in the list: ${entry.name}`)
   }
 
   reveal (e) {
@@ -299,13 +427,51 @@ export class App {
     if (!fs.existsSync(target)) target = e.dir
     if (!fs.existsSync(target)) return this.say('Nothing has been saved yet', true)
     const [cmd, args, options] = revealCommand(target)
-    spawn(cmd, args, { ...options, stdio: 'ignore', detached: true }).on('error', () => this.say('Could not open the folder', true)).unref()
+    this.open(cmd, args, 'Could not open the folder', options)
   }
 
-  async quit () {
+  // Starts another program, which stays open when this one closes.
+  run (cmd, args, problem, options = {}) {
+    const failed = () => { this.say(problem, true) }
+    const child = spawn(cmd, args, { ...options, stdio: 'ignore', detached: true }).on('error', failed)
+    // These say with their exit code that nothing could be opened.
+    if (['open', 'xdg-open'].includes(cmd)) child.on('exit', code => { if (code) failed() })
+    child.unref()
+  }
+
+  askPlay (entry) {
+    if (entry.status === 'choosing') return this.openFiles(entry)
+    if (!entry.files.length) return this.say('Still finding out what is in this torrent', true)
+    const rows = entry.files.map((file, i) => ({ file, i })).filter(r => r.file.selected && playable(r.file.path))
+    if (!rows.length) return this.say('No video or audio in this torrent', true)
+    if (rows.length === 1) return this.attempt(this.play(entry, rows[0].i))
+    this.ui.modal = { type: 'play', entry, rows, index: 0 }
+  }
+
+  async play (entry, index) {
+    const name = path.basename(entry.files[index].path)
+    const { file, url } = await this.engine.play(entry, index)
+    if (file) {
+      this.open(...openCommand(file), `No program could open ${name}`)
+      return this.say(`Opening ${name}`)
+    }
+    const player = this.playerFor(url)
+    if (!player) throw new Error('Install mpv or VLC to play this before it has finished')
+    this.open(...player.command, `Could not start ${player.name}`)
+    this.say(`Opening in ${player.name}, it starts when enough has arrived: ${name}`, false, 10)
+  }
+
+  // Some people expect downloads to go on in the background.
+  askQuit () {
+    const watching = this.engine.watching > 0
+    if (!working(this.engine.entries) && !watching) return this.quit()
+    this.ui.modal = { type: 'quit', watching }
+  }
+
+  async quit ({ background = false } = {}) {
     if (this.quitting) return
     this.quitting = true
     this.stop()
-    await this.onQuit?.()
+    await this.onQuit?.({ background })
   }
 }

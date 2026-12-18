@@ -13,6 +13,27 @@ export function expandHome (p) {
   return p === '~' || p.startsWith('~/') || (windows && p.startsWith('~\\')) ? path.join(os.homedir(), p.slice(1)) : p
 }
 
+/** The other way round, for showing a path. */
+export function shortPath (p) {
+  const home = os.homedir()
+  return p === home ? '~' : inside(home, p) ? path.join('~', path.relative(home, p)) : p
+}
+
+/** Says why nothing can be saved in a folder, or null. It need not exist yet. */
+export function folderProblem (dir) {
+  try {
+    if (!fs.statSync(dir).isDirectory()) return `${path.basename(dir)} is a file, not a folder`
+    fs.accessSync(dir, fs.constants.W_OK)
+    return null
+  } catch (err) {
+    const parent = path.dirname(dir)
+    // Below a file, some systems say ENOTDIR and Windows says ENOENT.
+    if (['ENOENT', 'ENOTDIR'].includes(err.code) && parent !== dir) return folderProblem(parent)
+    if (['EACCES', 'EPERM', 'EROFS'].includes(err.code)) return `No permission to save in ${shortPath(dir)}`
+    return `Cannot use ${shortPath(dir)} (${err.code ?? err.message})`
+  }
+}
+
 /** True when `file` is inside `dir`. Both must be absolute. */
 export function inside (dir, file) {
   return file.startsWith(dir.endsWith(path.sep) ? dir : dir + path.sep)

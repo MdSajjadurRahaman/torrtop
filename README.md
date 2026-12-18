@@ -28,11 +28,36 @@ see why and what to do.
 Three downloads run at the same time (change it with `--max`). One that gets no data for
 five minutes goes on looking, but lets the next in line start.
 
+Press `l` to change the speed limits while the app runs, or to switch on slow mode when
+you need the connection for something else. They are kept for the next time.
+
+Press `v` to play a video or music, also before it has finished. That needs mpv or VLC;
+without them, the browser plays common formats such as MP4.
+
+To close the window and keep downloading, press `q` and then `b`. Run `torrent` again to
+see it. It also works without a window from the start, for example on a server:
+
+```bash
+torrent --background "magnet:?xt=..."
+torrent --status
+torrent --stop
+```
+
+In the background it downloads every file of a torrent, and it stops by itself when
+everything is done. It does not survive a restart of the computer: run `torrent` or
+`torrent --background` again to go on.
+
 ## Good to know
 
-- Files go to `~/Downloads/torrents`. The list and progress live in `~/.torrent-tui`.
+- Files go to `~/Downloads/torrents`. Press `tab` in the file list to save a torrent somewhere else.
+  The list and progress live in `~/.torrent-tui`.
   (`~` is your user folder, for example `C:\Users\you`.)
-- Progress is saved when you quit, and the next start carries on from there.
+- After removing a torrent, `u` brings it back for 10 seconds. Files are only deleted after
+  that, or when you quit.
+- Downloads stop while the app is closed, unless you chose the background. Progress is saved when you quit, and the next start
+  carries on from there.
+- When a download finishes, the bell rings and the window title says so until you press a key.
+  iTerm2, Ghostty, WezTerm and kitty also show a notification.
 - It uploads while downloading and stops when finished. Press `s` to keep sharing.
 - Other people in a torrent can see your IP address.
 - It may ask your router to open a port (UPnP) so more peers can connect.
@@ -47,6 +72,9 @@ five minutes goes on looking, but lets the next in line start.
 - `src/view.js`: draws the screen; `src/theme.js` has the colours
 - `src/app.js`: keys and the draw loop
 - `src/cli.js`: command line options
+- `src/background.js`: downloading without a window; `src/lock.js` and `src/inbox.js` keep
+  two copies from using the list at once and pass links between them
+- `src/media.js`: lets a player read a file that is not finished; `src/player.js` finds one
 - `src/network.js`: keeps torrents away from this computer and the local network
 - `src/quarantine.js`: marks finished files as downloaded for macOS and Windows
 - `src/system.js`: the other differences between macOS, Windows and Linux

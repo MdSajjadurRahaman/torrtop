@@ -572,3 +572,565 @@ test('a long list of dead torrents does not all run at once', t => {
   engine.pump()
   assert.deepEqual(started, [next])
 })
+
+test('limits change while a download runs, without losing the connection', async t => {
+  const { make, out } = setup(t, { down: 1_000_000 })
+  const engine = make()
+  const e = await engine.add(torrentPath)
+  e.peers = [peer]
+  await engine.choose(e, e.files.map(() => true))
+  await until(engine, () => e.torrent?.ready && e.torrent.downloaded > 400_000)
+  const [wire] = e.torrent.wires
+  engine.setLimits({ down: 20_000 }) // far lower: data that already waits must not get stuck
+  const before = e.torrent.received
+  await new Promise(resolve => setTimeout(resolve, 1500))
+  assert.equal(e.torrent.wires[0], wire, 'still the same connection')
+  assert.ok(e.torrent.received - before < 400_000, `slowed down, got ${e.torrent.received - before}`)
+  engine.setLimits({ down: -1 })
+  await until(engine, () => e.status === 'done')
+  for (const name of Object.keys(data)) same(out, name)
+})
+
+function withApp (engine, options) {
+  return new App(engine, { settingsFile: path.join(engine.home, 'settings.json'), inbox: engine.home, ...options })
+}
+const type = (app, text) => { for (const c of text) app.onKey(c, { name: c.toLowerCase() }) }
+const press = (app, ...names) => { for (const name of names) app.onKey(undefined, { name }) }
+
+test('l changes the limits, and they are there the next time', async t => {
+  const { make } = setup(t)
+  const engine = make()
+  const app = withApp(engine)
+  type(app, 't') // another setting, which must survive
+  type(app, 'l')
+  assert.equal(app.ui.modal.type, 'limits')
+  type(app, '5')
+  press(app, 'return')
+  assert.match(app.ui.modal.error, /such as 5M or 500k/)
+  type(app, 'M')
+  press(app, 'down')
+  type(app, '500k')
+  press(app, 'return')
+  assert.equal(app.ui.modal, null)
+  assert.deepEqual(engine.limits, { down: 5e6, up: 500e3, slow: false })
+  type(app, 't')
+
+  const next = make()
+  const again = withApp(next)
+  assert.deepEqual(next.limits, { down: 5e6, up: 500e3, slow: false })
+  assert.equal(again.ui.theme, app.ui.theme)
+})
+
+test('s switches slow mode, and esc changes nothing', t => {
+  const { make } = setup(t)
+  const engine = make()
+  const app = withApp(engine)
+  type(app, 'ls')
+  press(app, 'escape')
+  assert.equal(engine.limits.slow, false)
+  type(app, 'ls')
+  press(app, 'return')
+  assert.equal(engine.limits.slow, true)
+  assert.equal(engine.facts(engine.makeEntry({ hash: 'a', name: 'a' })).limit, 500e3)
+})
+
+test('limits given when starting win over saved ones', t => {
+  const { make } = setup(t)
+  const first = make()
+  fs.writeFileSync(path.join(first.home, 'settings.json'), JSON.stringify({ down: 1e6, up: 2e6, slow: true }))
+  const engine = make({ down: 9e6 })
+  withApp(engine, { given: ['down'] })
+  assert.deepEqual(engine.limits, { down: 9e6, up: 2e6, slow: false })
+})
+
+test('odd saved limits are ignored', t => {
+  const { make } = setup(t)
+  const engine = make()
+  fs.writeFileSync(path.join(engine.home, 'settings.json'), JSON.stringify({ down: 'x', up: 3, slow: 'yes' }))
+  withApp(engine)
+  assert.deepEqual(engine.limits, { down: -1, up: -1, slow: false })
+})
+
+test('saves in the folder chosen together with the files', async t => {
+  const { make, out } = setup(t)
+  const engine = make()
+  const e = await engine.add(torrentPath)
+  e.peers = [peer]
+  const dir = path.join(out, '..', 'elsewhere')
+  await engine.choose(e, e.files.map(() => true), { dir })
+  await until(engine, () => e.status === 'done')
+  assert.equal(e.dir, path.resolve(dir))
+  same(dir, 'a.bin')
+  assert.ok(!fs.existsSync(path.join(out, 'demo')))
+  await assert.rejects(engine.choose(e, e.files.map(() => true), { dir: out }), /already started/)
+  assert.equal(e.status, 'done', 'nothing has changed')
+})
+
+test('tab changes the folder, and the next torrent offers it again', async t => {
+  const { make, out } = setup(t)
+  const engine = make()
+  const app = withApp(engine)
+  const e = await engine.add(torrentPath)
+  app.openFiles(e)
+  press(app, 'tab')
+  app.onKey(undefined, { name: 'u', ctrl: true })
+  type(app, 'jazz ak') // letters that do other things in the list, and a space
+  press(app, 'return')
+  assert.equal(app.ui.modal.dir, path.join(out, 'jazz ak'), 'a plain name is a folder in the usual place')
+  assert.ok(!app.ui.modal.editing)
+  press(app, 'return')
+  await until(engine, () => e.status !== 'choosing')
+  assert.equal(e.dir, path.join(out, 'jazz ak'))
+
+  const next = withApp(make())
+  const other = next.engine.makeEntry({ hash: 'a'.repeat(40), name: 'x', status: 'choosing', files: e.files })
+  next.openFiles(other)
+  press(next, 'tab', 'down')
+  assert.equal(next.ui.modal.folder, path.join(out, 'jazz ak'))
+  press(next, 'up', 'return')
+  assert.equal(next.ui.modal.dir, out)
+})
+
+test('a folder that cannot be used is refused, and esc keeps the old one', async t => {
+  const { make, out } = setup(t)
+  const engine = make()
+  const app = withApp(engine)
+  app.openFiles(await engine.add(torrentPath))
+  press(app, 'tab')
+  app.onKey(undefined, { name: 'u', ctrl: true })
+  app.onPaste(`'${torrentPath}'`) // dropped onto the window, with quotes
+  press(app, 'return')
+  assert.match(app.ui.modal.error, /is a file, not a folder/)
+  assert.ok(app.ui.modal.editing)
+  press(app, 'escape')
+  assert.equal(app.ui.modal.type, 'files')
+  assert.deepEqual([app.ui.modal.dir, app.ui.modal.editing, app.ui.modal.error], [out, false, null])
+})
+
+test('the free space is that of the chosen folder', async t => {
+  const { make, out } = setup(t)
+  const engine = make()
+  t.mock.method(fs.promises, 'statfs', async dir => ({ bavail: dir.includes('big') ? 9e6 : 1, bsize: 1000 }))
+  const app = withApp(engine)
+  app.openFiles(await engine.add(torrentPath))
+  await until(engine, () => app.ui.modal.free === 1000)
+  press(app, 'tab')
+  type(app, '-big')
+  press(app, 'return')
+  assert.equal(app.ui.modal.dir, `${out}-big`)
+  await until(engine, () => app.ui.modal.free === 9e9)
+})
+
+test('the folder stays when a download has started', async t => {
+  const { make, out } = setup(t)
+  const engine = make()
+  const app = withApp(engine)
+  const e = await engine.add(torrentPath, { all: true })
+  await until(engine, () => e.status === 'downloading')
+  app.openFiles(e)
+  press(app, 'tab')
+  assert.ok(!app.ui.modal.editing)
+  assert.match(app.ui.modal.error, /already started/)
+  assert.equal(app.ui.modal.dir, out)
+})
+
+test('a dropped folder replaces the one in the box, other text is added', async t => {
+  const { make, out } = setup(t)
+  const app = withApp(make())
+  app.openFiles(await app.engine.add(torrentPath))
+  press(app, 'tab')
+  app.onPaste('-more')
+  assert.equal(app.ui.modal.folder, `${out}-more`)
+  app.onPaste(`'${tmp}'\n`)
+  assert.equal(app.ui.modal.folder, tmp)
+})
+
+// A finished demo download in an engine where undo is possible for a while.
+async function finished (t, opts = {}) {
+  const { make, out } = setup(t, opts)
+  const engine = make()
+  const e = await engine.add(magnet, { all: true })
+  await until(engine, () => e.status === 'done')
+  return { make, out, engine, e }
+}
+const savedHashes = engine => JSON.parse(fs.readFileSync(path.join(engine.home, 'state.json'), 'utf8')).entries.map(e => e.hash)
+
+test('undo brings back a removed torrent with its files, in its place', async t => {
+  const { engine, e, out } = await finished(t)
+  engine.entries.push(engine.makeEntry({ hash: 'b'.repeat(40), name: 'b', status: 'paused' }))
+  await engine.removeLater(e, { deleteFiles: true })
+  assert.equal(engine.entries.length, 1)
+  same(out, 'a.bin')
+  assert.equal(await engine.undo(), e)
+  assert.equal(engine.entries[0], e)
+  assert.equal(e.status, 'done')
+  assert.equal(await engine.undo(), null, 'only once')
+  await engine.close()
+  same(out, 'a.bin')
+})
+
+test('the files go when the time for undo is over', async t => {
+  const { engine, e, out } = await finished(t, { undoFor: 0.3 })
+  await engine.removeLater(e, { deleteFiles: true })
+  assert.deepEqual(savedHashes(engine), [e.hash], 'a crash now brings it back instead of losing track of it')
+  await until(engine, () => !fs.existsSync(path.join(out, 'demo')))
+  await until(engine, () => !savedHashes(engine).length)
+  assert.ok(!fs.existsSync(engine.file(e, 'torrent')))
+  assert.equal(await engine.undo(), null)
+})
+
+test('quitting finishes what was removed', async t => {
+  const { make, engine, e, out } = await finished(t)
+  await engine.removeLater(e, { deleteFiles: true })
+  await engine.close()
+  assert.ok(!fs.existsSync(path.join(out, 'demo')))
+  assert.equal(make().entries.length, 0)
+})
+
+test('adding a removed torrent again is safe from the late delete', async t => {
+  const { engine, e, out } = await finished(t, { undoFor: 1 })
+  await engine.removeLater(e, { deleteFiles: true })
+  const again = await engine.add(magnet, { all: true })
+  await until(engine, () => again.status === 'done')
+  await new Promise(resolve => setTimeout(resolve, 1200))
+  for (const name of Object.keys(data)) same(out, name)
+  assert.deepEqual(engine.entries, [again])
+})
+
+test('undo goes on with a download that was running', async t => {
+  const { make, out } = setup(t, { down: 1_500_000 })
+  const engine = make()
+  const e = await engine.add(torrentPath)
+  e.peers = [peer]
+  await engine.choose(e, e.files.map(() => true))
+  await until(engine, () => e.torrent?.ready && e.torrent.downloaded > 700_000)
+  engine.setLimits({ down: -1 })
+  e.peers = [peer]
+  engine.removeLater(e) // and undo at once, while it is still stopping
+  await engine.undo()
+  await until(engine, () => e.status === 'done')
+  for (const name of Object.keys(data)) same(out, name)
+})
+
+test('files that another torrent in the list uses stay', async t => {
+  const { engine, e, out } = await finished(t)
+  const twin = engine.makeEntry({ ...e, hash: 'c'.repeat(40), status: 'done', files: e.files.filter(f => f.path.endsWith('a.bin')) })
+  engine.entries.push(twin)
+  await engine.remove(e, { deleteFiles: true })
+  same(out, 'a.bin')
+  assert.ok(!fs.existsSync(path.join(out, 'demo', 'c.txt')))
+})
+
+test('a file that cannot be deleted later is a message, not a crash', async t => {
+  const { engine, e } = await finished(t, { undoFor: 0.1 })
+  t.mock.method(engine, 'deleteFiles', () => { throw Object.assign(new Error('busy'), { code: 'EBUSY' }) })
+  const warned = once(engine, 'warning', { signal: AbortSignal.timeout(5000) })
+  await engine.removeLater(e, { deleteFiles: true })
+  assert.match((await warned)[0], /Could not delete .*demo/)
+})
+
+test('u undoes a removal, also when the list is empty', async t => {
+  const { engine, e } = await finished(t)
+  const app = withApp(engine)
+  type(app, 'r')
+  press(app, 'down', 'return')
+  assert.equal(engine.entries.length, 0)
+  assert.match(app.ui.toast.text, /press u to undo/i)
+  assert.ok(app.ui.toast.until >= app.ui.time + 9.9, 'shown as long as it is possible')
+  type(app, 'u')
+  await until(engine, () => engine.entries.length === 1 && /Back in the list/.test(app.ui.toast.text))
+  assert.equal(app.current, e)
+  type(app, 'u')
+  await until(engine, () => /Nothing to undo/.test(app.ui.toast.text))
+})
+
+test('a finished download stays on screen until a key is pressed', t => {
+  const { make } = setup(t)
+  const app = withApp(make())
+  const write = t.mock.method(process.stdout, 'write', () => true)
+  app.finished({ name: 'one' })
+  app.finished({ name: 'two' })
+  write.mock.restore()
+  assert.match(write.mock.calls[0].arguments[0], /^\x07/)
+  assert.match(app.ui.toast.text, /2 finished, the last one: two/)
+  assert.equal(app.ui.toast.until, Infinity)
+  assert.equal(app.unseen, 2)
+  press(app, 'up')
+  assert.equal(app.unseen, 0)
+  assert.ok(app.ui.toast.until <= app.ui.time + 5, 'then it goes away as usual')
+})
+
+test('quitting asks first only when something stops', t => {
+  const { make } = setup(t)
+  const engine = make()
+  const app = withApp(engine)
+  let quits = 0
+  app.stop = () => {}
+  app.onQuit = () => { quits++ }
+  const entry = status => engine.makeEntry({ hash: status, name: status, status })
+  for (const status of ['metadata', 'queued', 'checking', 'downloading', 'seeding']) {
+    engine.entries = [entry(status)]
+    type(app, 'q')
+    assert.equal(app.ui.modal?.type, 'quit', status)
+    press(app, 'escape')
+    assert.equal(app.ui.modal, null)
+  }
+  assert.equal(quits, 0)
+  type(app, 'qq')
+  assert.equal(quits, 1)
+  app.quitting = false
+  app.ui.modal = null
+  engine.entries = ['paused', 'done', 'error', 'choosing'].map(entry)
+  type(app, 'q')
+  assert.equal(quits, 2)
+  app.quitting = false
+  engine.entries = [entry('downloading')]
+  app.onKey(undefined, { name: 'c', ctrl: true })
+  assert.equal(quits, 3, 'ctrl+c quits at once')
+})
+
+test('esc and q pressed quickly, which arrive as one key, do not quit', t => {
+  const { make } = setup(t)
+  const engine = make()
+  const app = withApp(engine)
+  let quits = 0
+  app.stop = () => {}
+  app.onQuit = () => { quits++ }
+  engine.entries = [engine.makeEntry({ hash: 'a', name: 'a', status: 'downloading' })]
+  for (const name of ['q', 'return']) {
+    type(app, 'q')
+    assert.equal(app.ui.modal.type, 'quit')
+    app.onKey(undefined, { name, meta: true })
+    assert.equal(app.ui.modal, null)
+  }
+  assert.equal(quits, 0)
+})
+
+// ---- playing ----
+
+const fetchAll = async (url, range) => {
+  const res = await fetch(url, { headers: range ? { range } : {}, signal: AbortSignal.timeout(15_000) })
+  return { res, body: Buffer.from(await res.arrayBuffer()) }
+}
+const indexOf = (e, name) => e.files.findIndex(f => f.path.replaceAll('\\', '/').endsWith(name))
+async function downloading (t, opts) {
+  const { make, out } = setup(t, opts)
+  const engine = make()
+  const e = await engine.add(torrentPath)
+  e.peers = [peer]
+  await engine.choose(e, e.files.map(() => true))
+  return { make, engine, e, out, a: indexOf(e, 'a.bin'), b: indexOf(e, 'b.bin') }
+}
+
+test('a file can be played while it downloads', async t => {
+  const { engine, e, b } = await downloading(t, { down: 2_000_000 })
+  const { url } = await engine.play(e, b)
+  assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/[\w-]{20,}\/b\.bin$/)
+  const res = await fetch(url)
+  assert.notEqual(e.status, 'done')
+  assert.equal(res.headers.get('accept-ranges'), 'bytes')
+  assert.equal(res.headers.get('access-control-allow-origin'), null, 'websites may not read it')
+  assert.ok(Buffer.from(await res.arrayBuffer()).equals(data['sub/b.bin']))
+})
+
+test('jumping ahead brings those parts first', async t => {
+  const { engine, e, a } = await downloading(t, { down: 500_000 })
+  const { url } = await engine.play(e, a)
+  const { res, body } = await fetchAll(url, 'bytes=2900000-')
+  assert.equal(res.status, 206)
+  assert.equal(res.headers.get('content-range'), 'bytes 2900000-2999999/3000000')
+  assert.ok(body.equals(data['a.bin'].subarray(2_900_000)))
+  engine.sample(e)
+  assert.ok(e.got < e.size / 2, `${e.got} of ${e.size} was needed`)
+})
+
+test('answers the ranges that players ask for, and nothing else', async t => {
+  const { engine, e, a } = await downloading(t, { down: 1_500_000 })
+  const { url } = await engine.play(e, a)
+  assert.ok((await fetchAll(url, 'bytes=100-199')).body.equals(data['a.bin'].subarray(100, 200)))
+  assert.ok((await fetchAll(url, 'bytes=-50')).body.equals(data['a.bin'].subarray(-50)))
+  assert.equal((await fetchAll(url, 'bytes=3000000-')).res.status, 416)
+  const several = await fetch(url, { headers: { range: 'bytes=1-2,5-6' } })
+  assert.equal(several.status, 200)
+  await several.body.cancel()
+  const head = await fetch(url, { method: 'HEAD' })
+  assert.equal(head.headers.get('content-length'), '3000000')
+  assert.equal((await fetch(url, { method: 'POST' })).status, 405)
+  assert.equal((await fetch(url.replace(/\/[\w-]{20,}\//, '/guess/'))).status, 404)
+  assert.equal((await engine.play(e, a)).url, url, 'the address stays the same')
+})
+
+test('playing goes on when the download finishes', async t => {
+  const { engine, e, a } = await downloading(t, { down: 3_000_000 })
+  const res = await fetch((await engine.play(e, a)).url)
+  const reader = res.body.getReader()
+  const chunks = [(await reader.read()).value]
+  await until(engine, () => e.status === 'done' && !e.torrent)
+  assert.equal(engine.watching, 1)
+  for (let r; !(r = await reader.read()).done;) chunks.push(r.value)
+  assert.ok(Buffer.concat(chunks).equals(data['a.bin']))
+  await until(engine, () => engine.watching === 0)
+  assert.deepEqual(await engine.play(e, a), { file: engine.diskPaths(e)[a] }, 'a finished file needs no server')
+})
+
+test('playing starts a paused or waiting download, but not a skipped file', async t => {
+  const { make } = setup(t, { max: 1 })
+  const engine = make()
+  engine.entries.push(engine.makeEntry({ hash: 'd'.repeat(40), name: 'busy', status: 'downloading' }))
+  const e = await engine.add(torrentPath)
+  await assert.rejects(engine.play(e, 0), /Choose/)
+  const a = indexOf(e, 'a.bin')
+  const b = indexOf(e, 'b.bin')
+  await engine.choose(e, e.files.map((_, i) => i === a))
+  assert.equal(e.status, 'queued')
+  await assert.rejects(engine.play(e, b), /not chosen/)
+  await engine.play(e, a)
+  assert.notEqual(e.status, 'queued')
+  await until(engine, () => e.status === 'downloading')
+  await engine.pause(e)
+  await engine.play(e, a)
+  assert.notEqual(e.status, 'paused')
+})
+
+test('removing a torrent or quitting ends what is playing', async t => {
+  for (const end of [(engine, e) => engine.removeLater(e), engine => engine.close()]) {
+    const { make } = setup(t)
+    const engine = make()
+    const e = await engine.add(torrentPath, { all: true }) // nobody has it, so it waits forever
+    const res = await fetch((await engine.play(e, indexOf(e, 'a.bin'))).url)
+    const ended = assert.rejects(res.arrayBuffer())
+    await end(engine, e)
+    await ended
+    await until(engine, () => engine.watching === 0)
+  }
+})
+
+function watcher (t, files, options) {
+  const { make } = setup(t)
+  const engine = make()
+  const e = engine.makeEntry({ hash: 'e'.repeat(40), name: 'x', status: 'downloading', files: files.map(f => ({ path: f, length: 5, selected: true })) })
+  engine.entries.push(e)
+  const opened = []
+  const app = withApp(engine, { open: (...args) => opened.push(args), playerFor: url => ({ name: 'VLC', command: ['vlc', [url]] }), ...options })
+  const play = t.mock.method(engine, 'play', async (_, i) => ({ url: `http://x/${i}` }))
+  return { engine, app, e, opened, play }
+}
+
+test('v plays the only video at once', async t => {
+  const { engine, app, opened } = watcher(t, ['x/readme.txt', 'x/film.mkv'])
+  type(app, 'v')
+  await until(engine, () => opened.length)
+  assert.deepEqual(opened[0].slice(0, 2), ['vlc', ['http://x/1']])
+  assert.match(app.ui.toast.text, /VLC.*film\.mkv/)
+})
+
+test('v asks which one when there are several', async t => {
+  const { engine, app, opened } = watcher(t, ['x/1.mp3', 'x/cover.jpg', 'x/2.mp3'])
+  type(app, 'v')
+  assert.equal(app.ui.modal.type, 'play')
+  assert.deepEqual(app.ui.modal.rows.map(r => r.i), [0, 2])
+  press(app, 'down', 'return')
+  assert.equal(app.ui.modal, null)
+  await until(engine, () => opened.length)
+  assert.deepEqual(opened[0][1], ['http://x/2'])
+})
+
+test('v says why it cannot play', async t => {
+  const none = watcher(t, ['x/readme.txt'])
+  type(none.app, 'v')
+  assert.match(none.app.ui.toast.text, /No video or audio/)
+  const bare = watcher(t, ['film.mkv'], { playerFor: () => null })
+  type(bare.app, 'v')
+  await until(bare.engine, () => /Install mpv or VLC/.test(bare.app.ui.toast?.text))
+  assert.equal(bare.opened.length, 0)
+})
+
+test('v opens a finished file in the usual program', async t => {
+  const { engine, app, opened, play } = watcher(t, ['film.mkv'])
+  play.mock.mockImplementation(async () => ({ file: '/d/film.mkv' }))
+  type(app, 'v')
+  await until(engine, () => opened.length)
+  assert.ok(opened[0][1].includes('/d/film.mkv'))
+})
+
+test('quitting asks first while something plays', t => {
+  const { engine, app, e } = watcher(t, ['film.mkv'])
+  e.status = 'done'
+  engine.media.open = 1
+  type(app, 'q')
+  assert.equal(app.ui.modal?.type, 'quit')
+  assert.equal(app.ui.modal.watching, true)
+})
+
+test('b in the quit box goes on in the background', t => {
+  const { make } = setup(t)
+  const engine = make()
+  const app = withApp(engine)
+  const quits = []
+  app.stop = () => {}
+  app.onQuit = options => { quits.push(options) }
+  engine.entries = [engine.makeEntry({ hash: 'a', name: 'a', status: 'downloading' })]
+  type(app, 'q')
+  app.onKey(undefined, { name: 'b', meta: true })
+  assert.equal(quits.length, 0)
+  type(app, 'qb')
+  assert.deepEqual(quits, [{ background: true }])
+})
+
+test('after a restart or a pause it goes back to the people it knew', async t => {
+  const { make, engine, e, out } = await downloading(t, { down: 1_000_000 })
+  await until(engine, () => e.torrent?.ready && e.torrent.downloaded > 300_000)
+  await engine.pause(e)
+  engine.resume(e)
+  await until(engine, () => e.torrent?.wires.length)
+  await engine.close()
+  const next = make({ down: -1 })
+  next.start()
+  await until(next, () => next.entries[0].status === 'done', 8000)
+  await until(next, () => !next.entries[0].known.length)
+  for (const name of Object.keys(data)) same(out, name)
+})
+
+test('a file address that cannot be read is a message in the folder box, not a crash', async t => {
+  const { make } = setup(t)
+  const engine = make()
+  const app = withApp(engine)
+  app.openFiles(await engine.add(torrentPath))
+  press(app, 'tab')
+  for (const bad of ['file:///a%zz', ...(process.platform === 'win32' ? [] : ['file://server/share/x'])]) {
+    app.ui.modal.folder = ''
+    app.onPaste(bad)
+    assert.match(app.ui.modal.error, /file address/)
+    app.ui.modal.folder = bad
+    press(app, 'return')
+    assert.match(app.ui.modal.error, /file address/)
+    assert.ok(app.ui.modal.editing)
+  }
+})
+
+test('limits for one run are not saved with the colours', t => {
+  const { make } = setup(t)
+  const engine = make({ down: 500_000 })
+  const file = path.join(engine.home, 'settings.json')
+  const saved = { down: 2_000_000, up: -1, slow: true }
+  fs.writeFileSync(file, JSON.stringify(saved))
+  const app = withApp(engine, { given: ['down'] })
+  type(app, 't')
+  const { down, up, slow } = JSON.parse(fs.readFileSync(file))
+  assert.deepEqual({ down, up, slow }, saved)
+  assert.equal(engine.limits.down, 500_000)
+  type(app, 'l')
+  press(app, 'return')
+  assert.equal(JSON.parse(fs.readFileSync(file)).down, 500_000, 'saving the box does keep them')
+})
+
+test('limits taken over from the background win over saved ones, and are not saved', t => {
+  const { make } = setup(t)
+  const engine = make()
+  const file = path.join(engine.home, 'settings.json')
+  fs.writeFileSync(file, JSON.stringify({ down: 2_000_000, up: -1, slow: true }))
+  const app = withApp(engine, { limits: { down: 500_000, up: -1, slow: false } })
+  assert.deepEqual(engine.limits, { down: 500_000, up: -1, slow: false })
+  type(app, 't')
+  assert.equal(JSON.parse(fs.readFileSync(file)).down, 2_000_000)
+})

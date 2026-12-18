@@ -11,12 +11,13 @@ const entry = (status, extra = {}) => ({
 
 const why = { short: 'Nobody connected has the missing parts', title: 'The 6 people connected do not have the parts you need.', tip: 'Leave it open. It goes on when somebody with the rest comes along.' }
 const facts = { found: 8, connected: 6, useful: 0, trackers: 3, answered: 240, dht: 120, limit: 5e5, status: 'downloading' }
+const limits = { type: 'limits', index: 0, down: '5M', up: '', slow: false }
 
 test('every screen fills the window exactly, at any size', () => {
   const entries = ['metadata', 'choosing', 'queued', 'checking', 'downloading', 'paused', 'done', 'seeding', 'error'].map(s => entry(s))
   const rows = entries[0].files.map((file, i) => ({ file, i, on: true }))
   const modals = [null, { type: 'add', text: 'magnet:?'.repeat(40) }, { type: 'files', entry: entries[0], rows, index: 35 },
-    { type: 'remove', entry: entries[0], index: 1 }, { type: 'help' }, { type: 'why', entry: { ...entries[0], why, facts } }]
+    { type: 'remove', entry: entries[0], index: 1 }, { type: 'help' }, { type: 'why', entry: { ...entries[0], why, facts } }, limits, { type: 'quit', watching: true }, { type: 'play', entry: entry('downloading'), rows: entry('x').files.map((file, i) => ({ file, i })), index: 35 }]
   for (const [w, h] of [[30, 8], [50, 14], [80, 24], [140, 45], [250, 70]]) {
     for (const list of [[], entries]) {
       for (const details of [false, true]) {
@@ -60,7 +61,7 @@ test('details show the piece map and files in a standard window', () => {
 
 test('every box fits with its closing line, at any height', () => {
   const modals = [{ type: 'add', text: '' }, { type: 'files', entry: entry('choosing'), rows: files(40), index: 35 },
-    { type: 'remove', entry: entry('done'), index: 1 }, { type: 'help' }, { type: 'why', entry: entry('downloading', { why, facts }) }]
+    { type: 'remove', entry: entry('done'), index: 1 }, { type: 'help' }, { type: 'why', entry: entry('downloading', { why, facts }) }, limits, { type: 'quit', watching: true }, { type: 'play', entry: entry('downloading'), rows: entry('x').files.map((file, i) => ({ file, i })), index: 35 }]
   for (const h of [14, 16, 17, 18, 19, 24, 40]) {
     for (const modal of modals) assert.ok(screen(80, h, { modal: { ...modal } }).some(l => l.includes('\u2570')), `${modal.type} at ${h} rows`)
   }
@@ -106,4 +107,56 @@ test('the explanation shows the reason, the evidence and what to do', () => {
   assert.doesNotMatch(text, /Queue/)
   assert.match(at(24, { entry: entry('downloading', { why, facts: { ...facts, gaveUpPlace: true } }) }), /Queue +the next in line may start meanwhile/)
   for (const part of [/do not have the parts/, /Leave it open/, /any key/]) assert.match(at(14), part, 'the essentials stay in a small window')
+})
+
+test('the limits box shows both limits and slow mode', () => {
+  const text = screen(80, 24, { modal: limits }).join('\n')
+  assert.match(text, /Download +5M/)
+  assert.match(text, /Upload +no limit/)
+  assert.match(text, /Slow mode +off/)
+  assert.match(screen(80, 24, { modal: { ...limits, slow: true } }).join('\n'), /Slow mode +on.*500 KB\/s down, 100 KB\/s up/)
+})
+
+test('the top line reminds people of a limit', () => {
+  const top = (w, value) => screen(w, 24, { limits: value })[1]
+  assert.doesNotMatch(top(80, { down: -1, up: -1, slow: false }), /limit|slow/)
+  assert.match(top(80, { down: 5e6, up: -1, slow: false }), /limited/)
+  assert.match(top(80, { down: -1, up: -1, slow: true }), /slow mode/)
+  assert.match(top(50, { down: -1, up: -1, slow: true }), /TORRENT +slow +\u2193 4\.00 MB\/s +\u2191 200 KB\/s/)
+})
+
+test('help shows every key in a standard window', () => {
+  const text = screen(80, 24, { modal: { type: 'help', top: 0 } }).join('\n')
+  assert.match(text, /Change speed limits/)
+  assert.match(text, /Save and quit/)
+})
+
+test('the file list shows where the files go', () => {
+  const at = (w, h, extra) => screen(w, h, { modal: { type: 'files', entry: entry('choosing'), rows: files(40), index: 0, dir: '/movies/new', ...extra } }).join('\n')
+  assert.match(at(80, 24), /Save in +\/movies\/new/)
+  assert.match(at(80, 24), /tab folder/)
+  assert.match(at(80, 14), /Save in +\/movies\/new/)
+  const editing = at(80, 24, { editing: true, folder: '/a/' + 'long/'.repeat(30) + 'end' })
+  assert.match(editing, /long\/end/, 'the end of a long path stays visible')
+  assert.match(editing, /up\/down recent/)
+})
+
+test('the quit box says what stops', () => {
+  const at = list => screen(80, 24, { entries: list, modal: { type: 'quit' } }).join('\n')
+  const text = at([entry('downloading'), entry('queued'), entry('seeding')])
+  assert.match(text, /2 downloads stop/)
+  assert.match(text, /1 torrent is no longer shared/)
+  assert.match(text, /q quit/)
+  assert.match(text, /b keep downloading in the background/)
+  assert.match(screen(50, 14, { modal: { type: 'quit', watching: true } }).join('\n'), /b keep downloading in the background[^]*q quit   esc stay/)
+  assert.match(at([entry('downloading')]), /1 download stops/)
+  assert.doesNotMatch(at([entry('downloading')]), /shared/)
+})
+
+test('the box to play shows what is ready', () => {
+  const list = [{ path: 'one.mkv', length: 1e9, done: true }, { path: 'two.mkv', length: 1e9, got: 25e7 }]
+  const text = screen(80, 24, { modal: { type: 'play', entry: entry('downloading'), rows: list.map((file, i) => ({ file, i })), index: 1 } }).join('\n')
+  assert.match(text, /one\.mkv +ready/)
+  assert.match(text, /\u203a two\.mkv +25%/)
+  assert.match(text, /enter play/)
 })

@@ -18,6 +18,9 @@ export function duration (seconds) {
   return `${Math.floor(s / 86400)}d ${Math.floor(s % 86400 / 3600)}h`
 }
 
+/** Downloads that stand still while the app is closed. */
+export const unfinished = entries => entries.filter(e => ['metadata', 'queued', 'checking', 'downloading'].includes(e.status)).length
+
 /** Bytes that these files still need on disk. */
 export const missing = files => files.reduce((n, f) => n + (f.done ? 0 : Math.max(0, f.length - (f.got ?? 0))), 0)
 

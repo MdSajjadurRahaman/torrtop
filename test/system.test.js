@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { expandHome, fileManager, freeSpace, inside, isRunning, revealCommand, safePath } from '../src/system.js'
+import { expandHome, fileManager, folderProblem, freeSpace, inside, isRunning, revealCommand, safePath, shortPath } from '../src/system.js'
 
 test('replaces names that Windows cannot save', () => {
   const cases = {
@@ -54,4 +54,30 @@ test('free space, also for a folder that does not exist yet', async t => {
   // Newer versions of Node report the size of the counted blocks separately.
   t.mock.method(fs.promises, 'statfs', async () => ({ bavail: 10, bsize: 4096, frsize: 512 }))
   assert.equal(await freeSpace(os.tmpdir()), 5120)
+})
+
+test('says why a folder cannot be used', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'folder-'))
+  try {
+    const file = path.join(dir, 'file')
+    fs.writeFileSync(file, '')
+    assert.equal(folderProblem(dir), null)
+    assert.equal(folderProblem(path.join(dir, 'new', 'deeper')), null, 'it is made later')
+    assert.match(folderProblem(file), /file is a file, not a folder/)
+    assert.match(folderProblem(path.join(file, 'below')), /is a file, not a folder/)
+  } finally { fs.rmSync(dir, { recursive: true }) }
+})
+
+test('says when a folder may not be written to', { skip: (process.platform === 'win32' || process.getuid?.() === 0) && 'permissions work differently' }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'folder-'))
+  try {
+    fs.chmodSync(dir, 0o500)
+    assert.match(folderProblem(path.join(dir, 'new')), /No permission/)
+  } finally { fs.chmodSync(dir, 0o700); fs.rmSync(dir, { recursive: true }) }
+})
+
+test('shortens the home folder', () => {
+  assert.equal(shortPath(path.join(os.homedir(), 'a')), path.join('~', 'a'))
+  assert.equal(shortPath(os.homedir()), '~')
+  assert.equal(shortPath(`${os.homedir()}2`), `${os.homedir()}2`)
 })

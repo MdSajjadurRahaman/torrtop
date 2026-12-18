@@ -6,6 +6,8 @@ import WebTorrent from 'webtorrent'
 import parseTorrent, { toTorrentFile } from 'parse-torrent'
 import FSChunkStore from 'fs-chunk-store'
 import { missing, spaceProblem } from './format.js'
+import { effective } from './limits.js'
+import { Media } from './media.js'
 import { guardUdp, publicTrackers } from './network.js'
 import { quarantine } from './quarantine.js'
 import { expandHome, freeSpace, inside, safePath, windows, writeAtomic } from './system.js'
@@ -15,6 +17,7 @@ guardUdp()
 
 const MAX_TORRENT_FILE = 50e6
 const MOST = 20 // downloads that may be open at once, including those that stand still
+export const STARTED = 'This download has already started, so its folder stays the same'
 const isPadding = p => /(^|[\\/])\.pad[\\/]/.test(p) || /_____padding_file_/.test(p)
 
 // Saves files under names that this system accepts.
@@ -30,12 +33,15 @@ export function normalizeInput (text) {
   let s = String(text).trim()
   if (/^(['"]).*\1$/s.test(s)) s = s.slice(1, -1)
   if (/^(magnet:|https?:)/i.test(s)) return s
-  if (/^file:\/\//i.test(s)) return fileURLToPath(s)
+  if (/^file:\/\//i.test(s)) {
+    try { return fileURLToPath(s) } catch { throw new Error('That file address cannot be used here') }
+  }
   if (!windows && !fs.existsSync(s)) s = s.replace(/\\(.)/g, '$1')
   return expandHome(s)
 }
 
-async function load (text) {
+/** Reads a link or .torrent file. Throws an error that says in plain words what is wrong. */
+export async function load (text) {
   const input = normalizeInput(text)
   if (!input) throw new Error('Nothing to add')
   if (/^magnet:/i.test(input)) {
@@ -81,15 +87,19 @@ async function load (text) {
  * done, seeding, error.
  */
 export class Engine extends EventEmitter {
-  constructor ({ home, dir, max = 3, stallAfter = 300, share = false, down = -1, up = -1, unclean = false, client = {} }) {
+  constructor ({ home, dir, max = 3, stallAfter = 300, undoFor = 10, share = false, down = -1, up = -1, unclean = false, client = {} }) {
     super()
     this.home = home
     this.dir = path.resolve(dir)
     this.max = max
     this.stallAfter = stallAfter // seconds without data before the next one may start
-    this.limit = down
+    this.limits = { down, up, slow: false }
     this.share = share
+    this.undoFor = undoFor // seconds in which a removal can be undone
+    this.removed = [] // { entry, index, deleteFiles, stopped, timer }, latest last
+    this.media = new Media(this)
     this.entries = []
+    this.takeAll = false // download every file of a torrent without asking
     this.closed = false
     this.unsaved = false
     fs.mkdirSync(home, { recursive: true, mode: 0o700 })
@@ -149,6 +159,7 @@ export class Engine extends EventEmitter {
       recheck: s.recheck ?? false,
       torrent: null,
       peers: [],
+      known: Array.isArray(s.known) ? s.known.filter(a => typeof a === 'string') : [], // who was connected last
       history: [],
       idle: 0, // seconds without data; not clock time, which jumps after sleep
       down: 0,
@@ -159,8 +170,11 @@ export class Engine extends EventEmitter {
   save () {
     if (this.sealed) return
     const keep = ['hash', 'magnet', 'name', 'dir', 'files', 'status', 'autoAll', 'confirmed',
-      'share', 'uploaded', 'size', 'got', 'addedAt', 'error', 'recheck']
-    const entries = this.entries.map(e => Object.fromEntries(keep.map(k => [k, e[k]])))
+      'share', 'uploaded', 'size', 'got', 'addedAt', 'error', 'recheck', 'known']
+    // What can still be undone is saved too: after a crash it is simply back.
+    const all = [...this.entries]
+    for (const p of this.removed.toReversed()) all.splice(p.index, 0, p.entry)
+    const entries = all.map(e => Object.fromEntries(keep.map(k => [k, e[k]])))
     this.write(path.join(this.home, 'state.json'), JSON.stringify({ version: 1, entries }, null, 1))
   }
 
@@ -181,21 +195,38 @@ export class Engine extends EventEmitter {
     entry.dirty = !this.write(this.file(entry, 'bits'), entry.torrent.bitfield.buffer)
   }
 
+  /** Changes any of { down, up, slow }, also while downloads run. */
+  setLimits (changes) {
+    Object.assign(this.limits, changes)
+    for (const [way, throttle] of [['down', 'throttleDownload'], ['up', 'throttleUpload']]) {
+      // Data that already waits was cut to fit the old limit. Under a much lower
+      // one it never gets through, and the connection is lost. Let it go first.
+      this.client[throttle](-1)
+      this.client[throttle](effective(this.limits, way))
+    }
+  }
+
   // ---- list operations ----
 
   /** Picks up everything that was unfinished when the app last closed. */
   start () {
-    for (const e of this.entries) {
-      this.markDownloaded(e)
-      if (['checking', 'downloading'].includes(e.status)) e.status = 'queued'
-      if (e.status === 'metadata') this.fetchMetadata(e)
-      if (e.status === 'seeding') this.launch(e)
-    }
+    for (const e of this.entries) this.wake(e)
     this.pump()
+  }
+
+  // Goes on with one that has no connections, wherever it was.
+  wake (entry) {
+    this.markDownloaded(entry)
+    if (['checking', 'downloading'].includes(entry.status)) entry.status = 'queued'
+    if (entry.status === 'metadata' && !entry.arriving) this.fetchMetadata(entry)
+    if (entry.status === 'seeding') this.launch(entry)
   }
 
   async add (text, { all = false, dir, share } = {}) {
     const { parsed, magnet } = await load(text)
+    // Finish removing the same one first, so that nothing is deleted later on.
+    const leaving = this.removed.find(p => p.entry.hash === parsed.infoHash)
+    if (leaving) await this.finishRemoval(leaving)
     if (this.closed) return null
     const existing = this.entries.find(e => e.hash === parsed.infoHash)
     if (existing) throw new Error(`Already in your list: ${existing.name}`)
@@ -237,8 +268,7 @@ export class Engine extends EventEmitter {
     t.on('metadata', () => {
       if (entry.torrent !== t) return
       // Remember who answered, so the download does not start from zero.
-      entry.peers = t.wires.filter(w => w.remoteAddress && w.remotePort)
-        .map(w => `${w.remoteAddress.includes(':') ? `[${w.remoteAddress}]` : w.remoteAddress}:${w.remotePort}`)
+      entry.peers = addresses(t)
       const parsed = { ...pickParsed(t) }
       entry.torrent = null
       entry.arriving = true
@@ -254,15 +284,18 @@ export class Engine extends EventEmitter {
     })
   }
 
-  gotMetadata (entry, parsed, { hold = false } = {}) {
-    // Check the paths as they will really be saved: "a/?" becomes the folder "a".
-    const saved = this.diskPaths({ dir: entry.dir, files: parsed.files })
-    saved.forEach((full, i) => {
-      const folder = path.resolve(entry.dir, path.dirname(safePath(parsed.files[i].path)))
-      if (!inside(entry.dir, full) || path.dirname(full) !== folder) {
+  // Checks the paths as they will really be saved: "a/?" becomes the folder "a".
+  checkPaths (dir, files) {
+    this.diskPaths({ dir, files }).forEach((full, i) => {
+      const folder = path.resolve(dir, path.dirname(safePath(files[i].path)))
+      if (!inside(dir, full) || path.dirname(full) !== folder) {
         throw new Error('Refused: this torrent has a file name that is not safe to save')
       }
     })
+  }
+
+  gotMetadata (entry, parsed, { hold = false } = {}) {
+    this.checkPaths(entry.dir, parsed.files)
     writeAtomic(this.file(entry, 'torrent'), toTorrentFile(parsed))
     fs.rmSync(this.file(entry, 'bits'), { force: true })
     entry.name = parsed.name
@@ -271,7 +304,7 @@ export class Engine extends EventEmitter {
       return { path: f.path, length: f.length, selected: !padding, padding, done: false }
     })
     this.measure(entry)
-    if (entry.autoAll) {
+    if (entry.autoAll || this.takeAll) {
       entry.confirmed = true
       this.warnSpace(entry)
     }
@@ -285,9 +318,18 @@ export class Engine extends EventEmitter {
     }
   }
 
-  /** Sets which files to download; `selected` is a list of booleans. */
-  async choose (entry, selected) {
+  /** The folder can change until something may have been saved in it. */
+  canMove (entry) { return !entry.torrent && !fs.existsSync(this.file(entry, 'bits')) }
+
+  /** Sets which files to download, and where; `selected` is a list of booleans. */
+  async choose (entry, selected, { dir = entry.dir } = {}) {
     if (!selected.some(Boolean)) throw new Error('Pick at least one file')
+    dir = path.resolve(dir)
+    if (dir !== entry.dir) {
+      if (!this.canMove(entry)) throw new Error(STARTED)
+      this.checkPaths(dir, entry.files)
+      entry.dir = dir
+    }
     await this.stop(entry)
     entry.files.forEach((f, i) => { f.selected = !!selected[i] && !f.padding })
     entry.confirmed = true
@@ -329,6 +371,21 @@ export class Engine extends EventEmitter {
     this.pump()
   }
 
+  /** How many players are reading a file through the app right now. */
+  get watching () { return this.media.open }
+
+  /** Gets a file ready for a player: { file } when it is finished, else { url }. */
+  async play (entry, index) {
+    const file = entry.files[index]
+    if (!entry.confirmed) throw new Error('Choose the files to download first')
+    if (!file?.selected) throw new Error('This file was not chosen for download. Press f to add it')
+    if (file.done) return { file: this.diskPaths(entry)[index] }
+    this.resume(entry)
+    // Somebody is waiting for this one, so it does not wait in line.
+    if (entry.status === 'queued' && !entry.stopping) this.launch(entry)
+    return { url: await this.media.address(entry, index) }
+  }
+
   async toggleShare (entry) {
     entry.share = !entry.share
     if (entry.share && entry.status === 'done') this.launch(entry)
@@ -339,11 +396,53 @@ export class Engine extends EventEmitter {
     this.save()
   }
 
+  /** Takes it off the list now, and deletes its files when undo is over. */
+  async removeLater (entry, { deleteFiles = false } = {}) {
+    const index = this.entries.indexOf(entry)
+    if (index < 0) return
+    this.entries = this.entries.filter(e => e !== entry)
+    const p = { entry, index, deleteFiles, stopped: this.stop(entry) }
+    p.timer = setTimeout(() => this.finishRemoval(p), this.undoFor * 1000)
+    this.removed.push(p)
+    this.save()
+    await p.stopped
+    this.pump()
+  }
+
+  /** Brings back the last one that was removed. Returns it, or null. */
+  async undo () {
+    const p = this.removed.pop()
+    if (!p) return null
+    clearTimeout(p.timer)
+    this.entries = this.entries.toSpliced(p.index, 0, p.entry)
+    await p.stopped
+    if (this.closed) return null
+    this.wake(p.entry)
+    this.save()
+    this.pump()
+    return p.entry
+  }
+
+  async finishRemoval (p) {
+    clearTimeout(p.timer)
+    this.removed = this.removed.filter(other => other !== p)
+    if (!this.closed) await p.stopped // when closing, everything has stopped already
+    try { this.forget(p.entry, p.deleteFiles) } catch (err) {
+      this.emit('warning', `Could not delete everything of ${p.entry.name} (${err.code ?? err.message})`)
+    }
+    this.save()
+  }
+
+  forget (entry, deleteFiles) {
+    for (const ext of ['torrent', 'bits']) fs.rmSync(this.file(entry, ext), { force: true })
+    if (deleteFiles) this.deleteFiles(entry)
+  }
+
+  /** Removes it at once, without a way back. */
   async remove (entry, { deleteFiles = false } = {}) {
     this.entries = this.entries.filter(e => e !== entry)
     await this.stop(entry)
-    for (const ext of ['torrent', 'bits']) fs.rmSync(this.file(entry, ext), { force: true })
-    if (deleteFiles) this.deleteFiles(entry)
+    this.forget(entry, deleteFiles)
     this.save()
     this.pump()
   }
@@ -366,8 +465,10 @@ export class Engine extends EventEmitter {
 
   deleteFiles (entry) {
     const folders = new Set()
+    const others = [...this.entries, ...this.removed.map(p => p.entry)].filter(e => e !== entry)
+    const used = new Set(others.flatMap(e => this.diskPaths(e)).map(p => p.toLowerCase()))
     for (const full of this.diskPaths(entry)) {
-      if (!inside(entry.dir, full)) continue
+      if (!inside(entry.dir, full) || used.has(full.toLowerCase())) continue
       fs.rmSync(full, { force: true })
       for (let d = path.dirname(full); inside(entry.dir, d); d = path.dirname(d)) folders.add(d)
     }
@@ -448,7 +549,7 @@ export class Engine extends EventEmitter {
       entry.dirty = true
       entry.recheck = false // every piece has just been read and checked
       t.files.forEach((f, i) => { if (entry.files[i].selected) f.select() })
-      for (const peer of entry.peers) t.addPeer(peer)
+      for (const peer of new Set([...entry.peers, ...entry.known])) t.addPeer(peer)
       entry.peers = []
       if (!sharing) entry.status = 'downloading'
       this.checkDone(entry)
@@ -471,6 +572,7 @@ export class Engine extends EventEmitter {
     entry.status = entry.share ? 'seeding' : 'done'
     const finish = entry.share ? Promise.resolve(this.saveProgress(entry)) : this.stop(entry)
     Promise.all([finish, marked]).then(() => {
+      if (entry.status === 'done') entry.known = [] // no reason to keep their addresses
       this.save()
       this.emit('finished', entry)
       this.pump()
@@ -532,6 +634,8 @@ export class Engine extends EventEmitter {
     entry.down = entry.status === 'downloading' ? t.downloadSpeed : 0
     entry.up = t.uploadSpeed
     entry.numPeers = t.numPeers
+    // Kept when everybody leaves, so going on later does not start from zero.
+    if (t.wires.length) entry.known = addresses(t)
     if (!t.ready || entry.status === 'metadata') return
     entry.uploaded = (entry.baseUploaded ?? 0) + t.uploaded
     t.files.forEach((f, i) => { entry.files[i].got = f.downloaded })
@@ -550,7 +654,8 @@ export class Engine extends EventEmitter {
       gaveUpPlace: this.gaveUpPlace(entry),
       down: entry.down,
       total: this.entries.reduce((n, e) => n + e.down, 0),
-      limit: this.limit,
+      limit: effective(this.limits, 'down'),
+      slow: this.limits.slow,
       max: this.max,
       age: t ? seconds(entry.startedAt) : 0,
       found: t ? Math.max(others(entry.found, this.client.torrentPort), wires.length) : 0,
@@ -596,10 +701,12 @@ export class Engine extends EventEmitter {
   async close () {
     if (this.closed) return
     this.closed = true
+    this.media.close()
     clearInterval(this.timer)
     for (const e of this.entries) { this.sample(e); this.saveProgress(e) }
     this.save()
     if (!this.client.destroyed) await this.disconnect()
+    for (const p of this.removed) await this.finishRemoval(p)
     // Whatever was still being finished is included. Nothing is written after
     // this, because another copy may already be using the same folder.
     this.save()
@@ -614,6 +721,11 @@ export class Engine extends EventEmitter {
     ])
     clearTimeout(timer)
   }
+}
+
+function addresses (t) {
+  return t.wires.filter(w => w.remoteAddress && w.remotePort)
+    .map(w => `${w.remoteAddress.includes(':') ? `[${w.remoteAddress}]` : w.remoteAddress}:${w.remotePort}`)
 }
 
 // How many of these addresses are other people. Trackers list this computer too,

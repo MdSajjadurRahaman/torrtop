@@ -56,8 +56,8 @@ function moving (f) {
   // The limit counts for all downloads together.
   if (f.limit >= 0 && f.total >= f.limit * 0.8) {
     return {
-      title: `Your own speed limit of ${speed(f.limit)} holds it back.`,
-      tip: 'Start the app without --down, or with a higher number. The limit is shared by all downloads.'
+      title: f.slow ? `Slow mode holds it back, at ${speed(f.limit)}.` : `Your own speed limit of ${speed(f.limit)} holds it back.`,
+      tip: `Press l to ${f.slow ? 'switch it off' : 'change it'}. It counts for all downloads together.`
     }
   }
   return {

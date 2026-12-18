@@ -1,8 +1,10 @@
 # User research and UX proposal
 
 19 December 2026, based on version 0.1.0 (commit 97a4c5c). Part 1, the space check from part 2,
-"Why is it slow?" and stalled downloads giving up their place have been built since.
-The rest has not.
+"Why is it slow?", stalled downloads giving up their place, live speed limits, the folder choice,
+undo, the finish signal, the quit note, play while downloading and background mode have been built
+since. Undo waits 10 seconds before it deletes files, instead of using the system bin. The rest
+has not.
 
 ## Summary
 

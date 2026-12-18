@@ -1,5 +1,6 @@
-import { bytes, clean, duration, missing, pad, padStart, spaceProblem, speed, truncate, width } from './format.js'
-import { fileManager } from './system.js'
+import { bytes, clean, duration, missing, pad, padStart, spaceProblem, speed, truncate, unfinished, width } from './format.js'
+import { effective, SLOW } from './limits.js'
+import { fileManager, shortPath } from './system.js'
 import {
   BAD, DIM, FAINT, GOOD, RESET, TEXT, THEMES, bg, bold, fg, gradient, gradientText, mix, paint, wave
 } from './theme.js'
@@ -22,12 +23,15 @@ export const HELP = [
   ['enter', 'Show or hide details'],
   ['p, space', 'Pause or resume'],
   ['w', 'Why is it slow? Shows the reason and what to do'],
+  ['v', 'Play a video or music, also while it downloads'],
   ['f', 'Choose which files to download'],
   ['s', 'Keep sharing after it finishes, on or off'],
   ['o', `Show the files in ${fileManager()}`],
   ['r', 'Remove from the list'],
+  ['u', 'Undo removing, for 10 seconds'],
+  ['l', 'Change speed limits, or switch on slow mode'],
   ['t', 'Change colours'],
-  ['q', 'Save and quit']
+  ['q', 'Save and quit, or go on in the background']
 ]
 
 // Cuts or pads a coloured line to exactly w columns.
@@ -113,7 +117,7 @@ export function pieceMap (theme, has, count, w, h) {
   })
 }
 
-const LABEL = {
+export const LABEL = {
   metadata: 'Finding torrent details',
   choosing: 'Waiting for you to choose files',
   queued: 'Waiting in line',
@@ -245,6 +249,13 @@ function evidence (e, free) {
 
 const keys = pairs => pairs.map(([k, v]) => `${bold(TEXT, k)} ${paint(DIM, v)}`).join('   ')
 
+// Shows the end of a text that is too long, for where people type or read paths.
+function ending (text, w) {
+  let shown = clean(text)
+  while (width(shown) > w) shown = shown.slice(Math.max(1, width(shown) - w))
+  return shown
+}
+
 function modalBox (ui, w, h) {
   const m = ui.modal
   const bw = Math.min(w - 4, m.type === 'help' ? 72 : 84)
@@ -253,8 +264,7 @@ function modalBox (ui, w, h) {
   const space = h - 5 - (tight ? 2 : 4) // lines for the contents
   if (m.type === 'add') {
     const cursor = Math.floor(ui.time * 2) % 2 ? paint(gradient(ui.theme, 0.3), '▏') : ' '
-    let shown = clean(m.text)
-    while (width(shown) > inner - 4) shown = shown.slice(Math.max(1, width(shown) - inner + 4))
+    const shown = ending(m.text, inner - 4)
     return box(ui, 'Add a torrent', [
       paint(DIM, 'Paste a magnet link or web address, or drop a .torrent file here.'), '',
       `${paint(gradient(ui.theme, 0.3), '›')} ${paint(TEXT, shown)}${cursor}`, '',
@@ -263,7 +273,8 @@ function modalBox (ui, w, h) {
     ], bw, tight)
   }
   if (m.type === 'files') {
-    const room = Math.max(1, Math.min(m.rows.length, space - 6))
+    const gap = tight ? [] : ['']
+    const room = Math.max(1, Math.min(m.rows.length, space - (tight ? 5 : 7)))
     m.top = Math.min(Math.max(m.top ?? 0, m.index - room + 1), m.index)
     const rows = m.rows.slice(m.top, m.top + room).map((r, i) => {
       const here = m.top + i === m.index
@@ -274,12 +285,64 @@ function modalBox (ui, w, h) {
     })
     const on = m.rows.filter(r => r.on)
     const size = bytes(on.reduce((n, r) => n + r.file.length, 0))
-    const problem = m.error ?? spaceProblem(missing(on.map(r => r.file)), m.free)
+    const problem = m.error ?? (m.editing ? null : spaceProblem(missing(on.map(r => r.file)), m.free))
     return box(ui, 'Choose files', [
-      bold(TEXT, truncate(clean(m.entry.name), inner)), '', ...rows, '',
+      bold(TEXT, truncate(clean(m.entry.name), inner)), ...gap, ...rows, ...gap,
       sides(paint(DIM, `${on.length} of ${m.rows.length} files`), bold(TEXT, size) + (m.free === undefined ? '' : paint(DIM, `, ${bytes(m.free)} free`)), inner),
-      problem ? paint(BAD, truncate(problem, inner)) : '',
-      keys([['space', 'tick'], ['a', 'all or none'], ['enter', 'download'], ['esc', 'later']])
+      `${paint(DIM, 'Save in  ')}${m.editing
+        ? paint(TEXT, ending(m.folder, inner - 11)) + (Math.floor(ui.time * 2) % 2 ? paint(gradient(ui.theme, 0.3), '▏') : ' ')
+        : paint(TEXT, ending(shortPath(m.dir ?? m.entry.dir), inner - 11))}`,
+      problem ? paint(BAD, truncate(clean(problem), inner)) : '',
+      keys(m.editing
+        ? [['enter', 'use it'], ['up/down', 'recent folders'], ['ctrl+u', 'clear'], ['esc', 'back']]
+        : [['space', 'tick'], ['a', 'all or none'], ['tab', 'folder'], ['enter', 'download'], ['esc', 'later']])
+    ], bw, tight)
+  }
+  if (m.type === 'play') {
+    const gap = tight ? [] : ['']
+    const room = Math.max(1, Math.min(m.rows.length, space - (tight ? 2 : 4)))
+    m.top = Math.min(Math.max(m.top ?? 0, m.index - room + 1), m.index)
+    return box(ui, 'Play', [
+      bold(TEXT, truncate(clean(m.entry.name), inner)), ...gap,
+      ...m.rows.slice(m.top, m.top + room).map(({ file }, i) => {
+        const here = m.top + i === m.index
+        const name = truncate(clean(file.path), inner - 10)
+        const state = file.done ? paint(GOOD, 'ready') : paint(DIM, `${Math.floor((file.got ?? 0) / (file.length || 1) * 100)}%`)
+        return sides(`${here ? bold(wave(ui.theme, ui.time * 0.5), '›') : ' '} ${here ? bold(TEXT, name) : paint(TEXT, name)}`, state, inner)
+      }), ...gap,
+      keys([['up/down', 'move'], ['enter', 'play'], ['esc', 'cancel']])
+    ], bw, tight)
+  }
+  if (m.type === 'quit') {
+    const stop = unfinished(ui.entries)
+    const shared = ui.entries.filter(e => e.status === 'seeding').length
+    const facts = [
+      ...(stop ? wrap(`${stop} ${stop === 1 ? 'download stops' : 'downloads stop'} while the app is closed.`, inner).map(l => bold(TEXT, l)) : []),
+      ...(shared ? wrap(`${shared} ${shared === 1 ? 'torrent is' : 'torrents are'} no longer shared while the app is closed.`, inner).map(l => bold(TEXT, l)) : []),
+      ...(m.watching ? [bold(TEXT, 'What is playing now stops too.')] : []),
+    ]
+    const choices = [
+      ...(stop || shared ? [keys([['b', 'keep downloading in the background']])] : []),
+      keys([['q', 'quit'], ['esc', 'stay']])
+    ]
+    const saved = [...wrap('Progress is saved, and everything goes on when you open it again.', inner).map(l => paint(DIM, l)), '']
+    const fits = facts.length + saved.length + choices.length <= space
+    return box(ui, 'Quit?', [...facts, ...(fits ? saved : []), ...choices], bw, tight)
+  }
+  if (m.type === 'limits') {
+    const cursor = Math.floor(ui.time * 2) % 2 ? paint(gradient(ui.theme, 0.3), '▏') : ' '
+    const row = (i, label, value, note = '') => {
+      const here = m.index === i
+      return `${here ? bold(wave(ui.theme, ui.time * 0.5), '›') : ' '} ${paint(here ? TEXT : DIM, pad(label, 11))}${value}${note && paint(DIM, note)}`
+    }
+    const speedRow = (i, label, text) => row(i, label, (text ? bold(TEXT, text) : '') + (m.index === i ? cursor : ''), text ? '' : 'no limit')
+    return box(ui, 'Speed limits', [
+      paint(DIM, truncate('Empty means no limit. For all downloads.', inner)),
+      speedRow(0, 'Download', m.down),
+      speedRow(1, 'Upload', m.up),
+      row(2, 'Slow mode', bold(m.slow ? GOOD : TEXT, m.slow ? 'on ' : 'off'), `  at most ${speed(SLOW.down)} down, ${speed(SLOW.up)} up`),
+      m.error ? paint(BAD, truncate(m.error, inner)) : '',
+      keys([['up/down', 'move'], ['s', 'slow mode'], ['enter', 'save'], ['esc', 'cancel']])
     ], bw, tight)
   }
   if (m.type === 'why') {
@@ -303,11 +366,13 @@ function modalBox (ui, w, h) {
       keys([['up/down', 'move'], ['enter', 'confirm'], ['esc', 'cancel']])
     ], bw, tight)
   }
-  const room = Math.min(HELP.length, space - 2)
+  // Give up the empty lines along the edges before anybody has to scroll.
+  const close = tight || HELP.length + 2 > space
+  const room = Math.min(HELP.length, h - 5 - (close ? 2 : 4) - 2)
   m.top = Math.max(0, Math.min(m.top ?? 0, HELP.length - room))
   return box(ui, 'Keys', [
     ...HELP.slice(m.top, m.top + room).map(([k, v]) => `${bold(gradient(ui.theme, 0.3), pad(k, 15))}${paint(TEXT, v)}`), '', keys([...(room < HELP.length ? [['up/down', 'see all keys']] : []), ['esc', 'close']])
-  ], bw, tight)
+  ], bw, close)
 }
 
 /** Draws the whole screen: returns exactly h lines, each w columns wide. */
@@ -320,8 +385,11 @@ export function render (ui, w, h) {
   const down = entries.reduce((n, e) => n + e.down, 0)
   const up = entries.reduce((n, e) => n + e.up, 0)
 
+  const { limits } = ui
+  const limited = limits && (effective(limits, 'down') >= 0 || effective(limits, 'up') >= 0)
+  const mark = !limited ? '' : limits.slow ? (w < 60 ? 'slow' : 'slow mode') : (w < 60 ? 'limit' : 'limited')
   const head = ['', `  ${sides(gradientText(ui.theme, '▰▰▱ TORRENT', i => i / 11 + ui.time * 0.15),
-    `${bold(gradient(ui.theme, 0.2), `↓ ${speed(down)}`)}   ${paint(THEMES[ui.theme].up, `↑ ${speed(up)}`)}`, inner)}`, '']
+    `${mark && paint(DIM, mark) + '   '}${bold(gradient(ui.theme, 0.2), `↓ ${speed(down)}`)}   ${paint(THEMES[ui.theme].up, `↑ ${speed(up)}`)}`, inner)}`, '']
   const foot = ['', `  ${ui.toast
     ? paint(ui.toast.bad ? BAD : GOOD, truncate(clean(ui.toast.text), inner))
     : keys(entries.length

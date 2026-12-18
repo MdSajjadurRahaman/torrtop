@@ -47,7 +47,10 @@ test('starts, takes a typed-in paste and a second copy, and quits', { skip: !pty
   assert.match(stdout, /already running/)
   await until('second copy', () => hashes() === 'ab')
   term.write('q')
+  await until('question', () => seen.includes('downloads stop'))
+  term.write('q')
   await closed
+  assert.match(seen, /2 downloads are stopped until you run torrent again/)
   assert.equal(code, 0)
   assert.ok(!fs.existsSync(path.join(home, 'lock')))
 })

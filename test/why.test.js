@@ -20,6 +20,7 @@ const cases = [
   ['all make us wait', { connected: 6, useful: 4 }, /4 people have what you need, but are making you wait/],
   ['unclear', { connected: 6, useful: 4, open: 2 }, /reason is not clear/],
   ['own limit', { connected: 6, useful: 4, open: 2, down: 90e3, total: 95e3, limit: 100e3 }, /Your own speed limit of 100 KB\/s/],
+  ['slow mode', { connected: 6, useful: 4, open: 2, down: 490e3, total: 490e3, limit: 500e3, slow: true }, /Slow mode/],
   ['limit, but far from it', { connected: 6, useful: 4, open: 2, down: 1e3, total: 1e3, limit: 100e3 }, /It is moving/],
   ['moving', { connected: 6, useful: 4, open: 2, down: 5e6, total: 5e6 }, /It is moving/],
   ['magnet, nobody', { status: 'metadata', answered: 10 }, /Nobody who has this has been found/],
@@ -44,4 +45,10 @@ for (const [name, facts, title, short] of cases) {
 
 test('a private torrent is not told to rely on other helpers', () => {
   assert.match(explain({ ...still, private: true, dht: null }).title, /No tracker has answered/)
+})
+
+test('says where to change the limit', () => {
+  const f = { ...still, connected: 6, useful: 4, open: 2, down: 90e3, total: 95e3, limit: 100e3 }
+  assert.match(explain(f).tip, /Press l/)
+  assert.match(explain({ ...f, slow: true, limit: 500e3, total: 480e3 }).tip, /Press l/)
 })

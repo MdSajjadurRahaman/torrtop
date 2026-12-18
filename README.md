@@ -30,12 +30,20 @@ press `?` in the app for all keys.
 - Other people in a torrent can see your IP address.
 - It may ask your router to open a port (UPnP) so more peers can connect.
 
+- On macOS, finished files are marked as downloaded, so the system checks apps
+  before they first open. That is not a virus scan: only open files you trust.
+- Trackers and web addresses inside a torrent cannot point at devices on your
+  own network.
+
 ## Code
 
 - `src/engine.js`: the torrent list, queue, saving and resuming (uses WebTorrent)
 - `src/view.js`: draws the screen; `src/theme.js` has the colours
 - `src/app.js`: keys and the draw loop
 - `src/cli.js`: command line options
+- `src/network.js`: keeps torrents away from this computer and the local network
+- `src/quarantine.js`: marks finished files as downloaded for macOS
+- `stubs/cross-fetch-ponyfill`: sends WebTorrent's web requests through that check
 - `stubs/webrtc-polyfill`: switches off browser peers, which need a native binary
 
 Run the tests with `npm test`. They use only this computer, not the internet.

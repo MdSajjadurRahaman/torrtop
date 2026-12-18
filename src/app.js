@@ -49,6 +49,7 @@ export class App {
 
     this.engine.on('choose', e => this.openFiles(e))
     this.engine.on('finished', e => { stdout.write('\x07'); this.say(`Finished: ${e.name}`) })
+    this.engine.on('warning', text => this.say(text, true))
     this.began = performance.now()
     this.frames = setInterval(() => this.draw(), 100)
     this.seconds = setInterval(() => {

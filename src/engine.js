@@ -6,6 +6,10 @@ import { fileURLToPath } from 'node:url'
 import WebTorrent from 'webtorrent'
 import parseTorrent, { toTorrentFile } from 'parse-torrent'
 import FSChunkStore from 'fs-chunk-store'
+import { guardUdp, publicTrackers } from './network.js'
+import { quarantine } from './quarantine.js'
+
+guardUdp()
 
 const MAX_TORRENT_FILE = 50e6
 const isPadding = p => /(^|\/)\.pad\//.test(p) || /_____padding_file_/.test(p)
@@ -153,6 +157,7 @@ export class Engine extends EventEmitter {
   /** Picks up everything that was unfinished when the app last closed. */
   start () {
     for (const e of this.entries) {
+      this.markDownloaded(e)
       if (['checking', 'downloading'].includes(e.status)) e.status = 'queued'
       if (e.status === 'metadata') this.fetchMetadata(e)
       if (e.status === 'seeding') this.launch(e)
@@ -180,10 +185,16 @@ export class Engine extends EventEmitter {
     return entry
   }
 
+  // Runs once the torrent is read and before it contacts anybody.
+  protect (t) {
+    t.once('infoHash', () => { t.announce = publicTrackers(t.announce) })
+  }
+
   fetchMetadata (entry) {
     entry.status = 'metadata'
     const t = this.client.add(entry.magnet, { path: entry.dir, deselect: true })
     entry.torrent = t
+    this.protect(t)
     t.on('warning', () => {})
     t.on('error', err => this.fail(entry, err))
     t.on('metadata', () => {
@@ -351,6 +362,7 @@ export class Engine extends EventEmitter {
     const t = this.client.add(meta, { path: entry.dir, deselect: true, bitfield, strategy: 'rarest' })
     entry.torrent = t
     entry.baseUploaded = entry.uploaded
+    this.protect(t)
     t.on('warning', () => {})
     t.on('error', err => this.fail(entry, err))
     t.on('verified', () => { entry.dirty = true })
@@ -387,17 +399,29 @@ export class Engine extends EventEmitter {
     const t = entry.torrent
     if (!t?.ready) return
     entry.files.forEach((f, i) => { f.done = hasFile(t, t.files[i]) })
+    const marked = this.markDownloaded(entry)
     if (entry.status !== 'downloading' || entry.files.some(f => f.selected && !f.done)) return
     try { this.createEmptyFiles(entry) } catch (err) { return this.fail(entry, err) }
     entry.got = entry.size
     entry.history = []
     entry.status = entry.share ? 'seeding' : 'done'
     const finish = entry.share ? Promise.resolve(this.saveProgress(entry)) : this.stop(entry)
-    finish.then(() => {
+    Promise.all([finish, marked]).then(() => {
       this.save()
       this.emit('finished', entry)
       this.pump()
     })
+  }
+
+  async markDownloaded (entry) {
+    const paths = this.diskPaths(entry)
+    const fresh = entry.files.map((f, i) => [f, paths[i]]).filter(([f]) => f.done && f.selected && !f.marked)
+    if (!fresh.length) return
+    for (const [f] of fresh) f.marked = true
+    try { await quarantine(fresh.map(([, p]) => p)) } catch {
+      for (const [f] of fresh) f.marked = false
+      this.emit('warning', `macOS will not check the files of ${entry.name} when you open them`)
+    }
   }
 
   // The storage library only writes files that have content.

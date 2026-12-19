@@ -13,7 +13,7 @@ export function explain (f) {
   switch (f.status) {
     case 'queued': return {
       title: `It is waiting in line. The app does ${f.max === 1 ? '1 download' : `${f.max} downloads`} at the same time.`,
-      tip: 'Pause another download to let this one start. One that gets no data for a few minutes gives up its place by itself.'
+      tip: 'Press n to start it now. A download that gets no data for a few minutes gives up its place by itself.'
     }
     case 'checking': return { title: 'Reading the files on disk to see what is already there.', tip: 'Nothing to do. Big downloads take a while.' }
     case 'choosing': return { title: 'It is waiting for you to choose files.', tip: 'Press f to choose them.' }

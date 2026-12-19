@@ -984,11 +984,24 @@ test('answers the ranges that players ask for, and nothing else', async t => {
 
 test('playing goes on when the download finishes', async t => {
   const { engine, e, a } = await downloading(t, { down: 3_000_000 })
+  // Sends the first part, and the rest once the download is done. A slow reader
+  // is not enough: the system's network buffers can hold the whole file.
+  const { media } = engine
+  const read = media.read
+  let goOn
+  const finished = new Promise(resolve => { goOn = resolve })
+  media.read = async function * (...args) {
+    for await (const part of read.apply(media, args)) {
+      yield part
+      await finished
+    }
+  }
   const res = await fetch((await engine.play(e, a)).url)
   const reader = res.body.getReader()
   const chunks = [(await reader.read()).value]
   await until(engine, () => e.status === 'done' && !e.torrent)
   assert.equal(engine.watching, 1)
+  goOn()
   for (let r; !(r = await reader.read()).done;) chunks.push(r.value)
   assert.ok(Buffer.concat(chunks).equals(data['a.bin']))
   await until(engine, () => engine.watching === 0)

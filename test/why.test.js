@@ -52,3 +52,7 @@ test('says where to change the limit', () => {
   assert.match(explain(f).tip, /Press l/)
   assert.match(explain({ ...f, slow: true, limit: 500e3, total: 480e3 }).tip, /Press l/)
 })
+
+test('tells you how to start a waiting download now', () => {
+  assert.match(explain({ ...still, status: 'queued' }).tip, /Press n to start it now/)
+})

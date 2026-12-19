@@ -18,7 +18,7 @@ const shell = process.platform === 'win32' // npm is a .cmd file there
 const npm = (args, cwd) => execFileSync('npm', args, { cwd, shell, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] })
 const version = JSON.parse(fs.readFileSync(new URL('package.json', import.meta.url))).version
 const home = path.join(tmp, 'home')
-const env = { ...process.env, TORRENT_HOME: home, TORRENT_OFFLINE: '1' }
+const env = { ...process.env, TORRTOP_HOME: home, TORRTOP_OFFLINE: '1' }
 const hits = []
 const server = http.createServer((req, res) => { hits.push(req.url); res.writeHead(404).end() }).listen(0, '127.0.0.1')
 let run

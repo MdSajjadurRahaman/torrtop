@@ -263,7 +263,7 @@ export class Engine extends EventEmitter {
     const t = this.client.add(entry.magnet, { path: entry.dir, deselect: true })
     entry.torrent = t
     this.protect(entry, t)
-    t.on('warning', () => {})
+    t.on('warning', err => this.emit('torrentWarning', entry, err))
     t.on('error', err => this.fail(entry, err))
     t.on('metadata', () => {
       if (entry.torrent !== t) return
@@ -527,7 +527,7 @@ export class Engine extends EventEmitter {
     entry.idle = 0
     entry.baseUploaded = entry.uploaded
     this.protect(entry, t)
-    t.on('warning', () => {})
+    t.on('warning', err => this.emit('torrentWarning', entry, err))
     t.on('error', err => this.fail(entry, err))
     t.on('verified', () => { entry.dirty = true })
     t.on('ready', () => {

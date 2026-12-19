@@ -96,12 +96,17 @@ In the background it downloads every file of a torrent, and it stops by itself w
 everything is done. After a restart of the computer, run `torrtop` or
 `torrtop --background` to go on.
 
+What it did, and what went wrong, is written to `background.log` in `~/.torrtop`, with the
+newest at the end. Each start adds to it. Once it is over 1 MB, the next start moves it to
+`background.log.old` and begins a new one.
+
 ## Good to know
 
 **Your files**
 
 - Downloads go to `~/Downloads/torrents`. The list and progress are kept in `~/.torrtop`.
-  (`~` is your user folder, for example `C:\Users\you`.)
+  (`~` is your user folder, for example `C:\Users\you`.) To keep them somewhere else, set
+  `TORRTOP_HOME` to that folder.
 - Progress is saved when you quit, and the next start carries on from there.
 - When you remove a torrent and its files, the files are deleted after the 10 seconds for
   undo, or when you quit.

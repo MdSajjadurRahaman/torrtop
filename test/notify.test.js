@@ -8,7 +8,7 @@ test('terminals that can show a notification get one, all others ring the bell',
   assert.equal(notification('Finished: film', { TERM_PROGRAM: 'ghostty' }), plain)
   assert.equal(notification('Finished: film', { TERM_PROGRAM: 'WezTerm' }), plain)
   const kitty = notification('Finished: film', { TERM: 'xterm-kitty' })
-  assert.equal(Buffer.from(/^\x07\x1b\]99;i=torrent:e=1;(.*)\x1b\\$/.exec(kitty)[1], 'base64').toString(), 'Finished: film')
+  assert.equal(Buffer.from(/^\x07\x1b\]99;i=torrtop:e=1;(.*)\x1b\\$/.exec(kitty)[1], 'base64').toString(), 'Finished: film')
   for (const env of [{}, { TERM_PROGRAM: 'Apple_Terminal' }, { WT_SESSION: 'x' }, { TERM_PROGRAM: 'iTerm.app', TMUX: 'x' }, { TERM: 'xterm-kitty', TMUX: 'x' }]) {
     assert.equal(notification('Finished: film', env), '\x07')
   }

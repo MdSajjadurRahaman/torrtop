@@ -19,7 +19,7 @@ after(() => { setTimeout(() => process.exit(), 2000).unref() })
 
 test('starts, takes a typed-in paste and a second copy, and quits', { skip: !pty && 'node-pty is not installed', timeout: 90_000 }, async t => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'torrent-terminal-'))
-  const env = { ...process.env, TORRENT_HOME: home, TORRENT_OFFLINE: '1' }
+  const env = { ...process.env, TORRTOP_HOME: home, TORRTOP_OFFLINE: '1' }
   const term = pty.spawn(process.execPath, [cli, '--output', path.join(home, 'out')], { cols: 100, rows: 30, env })
   let seen = ''
   let code = null

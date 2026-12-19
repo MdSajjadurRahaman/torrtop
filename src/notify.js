@@ -12,7 +12,7 @@ export const TITLE = { save: '\x1b[22;2t', restore: '\x1b]2;\x07\x1b[23;2t' }
 export function notification (text, env = process.env) {
   const line = truncate(clean(text), 100)
   if (env.TMUX) return BELL
-  if (env.TERM === 'xterm-kitty') return `${BELL}\x1b]99;i=torrent:e=1;${Buffer.from(line).toString('base64')}\x1b\\`
+  if (env.TERM === 'xterm-kitty') return `${BELL}\x1b]99;i=torrtop:e=1;${Buffer.from(line).toString('base64')}\x1b\\`
   if (['iTerm.app', 'ghostty', 'WezTerm'].includes(env.TERM_PROGRAM)) return `${BELL}\x1b]9;${line}\x1b\\`
   return BELL
 }

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { carryOn, handOver, sessionFile, start, stop, work, working } from './background.js'
 import { bytes, clean, truncate, unfinished } from './format.js'
-import { dataFolder } from './home.js'
+import { dataFolder, fromEnv } from './home.js'
 import { send, waiting } from './inbox.js'
 import { ADVICE, readLimit, savedLimits } from './limits.js'
 import { holder, release, take } from './lock.js'
@@ -77,7 +77,7 @@ const down = limit('down')
 const up = limit('up')
 
 let home
-try { home = path.resolve(process.env.TORRENT_HOME || dataFolder(os.homedir())) } catch (err) { fail(err.message) }
+try { home = path.resolve(fromEnv('HOME') || dataFolder(os.homedir())) } catch (err) { fail(err.message) }
 const inbox = path.join(home, 'inbox')
 const lock = path.join(home, 'lock')
 const settingsFile = path.join(home, 'settings.json')
@@ -86,19 +86,20 @@ const given = ['down', 'up'].filter(k => opts[k] !== undefined)
 fs.mkdirSync(inbox, { recursive: true, mode: 0o700 })
 
 // For testing: only talk to peers named in the link, never to the internet.
-const client = process.env.TORRENT_OFFLINE
+const client = fromEnv('OFFLINE')
   ? { dht: false, tracker: false, lsd: false, utPex: false, natUpnp: false, natPmp: false, utp: false }
   : {}
 const readJson = file => { try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return null } }
 
 // ---- the copy without a window, started by start() in background.js ----
 
-if (opts.background && process.env.TORRENT_SESSION) {
-  const { dir, max, share, limits } = JSON.parse(process.env.TORRENT_SESSION)
+const handed = fromEnv('SESSION') // what the window gave start() in background.js
+if (opts.background && handed) {
+  const { dir, max, share, limits } = JSON.parse(handed)
   const held = take(lock, { background: true })
   if (!held) fail('Another copy is already running.')
   process.on('exit', () => release(lock))
-  try { writeAtomic(sessionFile(home), process.env.TORRENT_SESSION) } catch {} // for the window that takes over
+  try { writeAtomic(sessionFile(home), handed) } catch {} // for the window that takes over
   const ended = new AbortController()
   for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => ended.abort())
   process.on('SIGHUP', () => {}) // the terminal may close, that is the point

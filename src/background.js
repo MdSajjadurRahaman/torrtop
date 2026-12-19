@@ -4,13 +4,15 @@ import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { unfinished } from './format.js'
+import { clean, unfinished } from './format.js'
 import { receive, send } from './inbox.js'
 import { holder } from './lock.js'
 
 const stopFile = home => path.join(home, 'stop')
 export const sessionFile = home => path.join(home, 'session.json')
 export const logFile = home => path.join(home, 'background.log')
+const KEEP_LOG = 1e6 // bytes, before the log starts over and the old one becomes background.log.old
+const WARNINGS = 50 // different torrent warnings written down per torrent
 /** Whether there is anything to do while nobody is watching. */
 export const working = entries => unfinished(entries) > 0 || entries.some(e => e.status === 'seeding')
 
@@ -20,6 +22,17 @@ export async function work (engine, { home, inbox, signal }) {
   engine.takeAll = true // nobody is here to choose files
   engine.on('warning', log)
   engine.on('finished', e => log(`Finished: ${e.name}`))
+  // Trackers and peers that do not answer. Too much for the screen, but it
+  // helps to find out later why something did not download. Each text once.
+  const seen = new WeakMap()
+  engine.on('torrentWarning', (entry, err) => {
+    const said = seen.get(entry) ?? new Set()
+    seen.set(entry, said)
+    const text = clean(err?.message ?? err)
+    if (said.has(text) || said.size > WARNINGS) return
+    said.add(text)
+    log(said.size > WARNINGS ? `${clean(entry.name)}: more warnings, left out` : `${clean(entry.name)}: ${text}`)
+  })
   engine.start()
   const messages = [] // what has not been added yet
   let ended = false
@@ -58,12 +71,27 @@ export function carryOn (before, given, usual) {
   return { dir: pick('dir'), max: pick('max'), share: pick('share'), limits: before?.limits }
 }
 
+/**
+ * Opens the log for a new background copy. What earlier copies wrote stays, so
+ * the reason for an earlier failure is not lost. A long log moves aside first.
+ */
+export function openLog (home, keep = KEEP_LOG) {
+  const file = logFile(home)
+  try { if (fs.statSync(file).size > keep) fs.renameSync(file, `${file}.old`) } catch {}
+  const log = fs.openSync(file, 'a', 0o600)
+  try {
+    const gap = fs.fstatSync(log).size ? '\n' : ''
+    fs.writeSync(log, `${gap}${new Date().toISOString()} Starting in the background\n`)
+  } catch {}
+  return log
+}
+
 /** Starts that second process and waits until it has the list. Throws when it cannot start. */
 export async function start ({ cli, home, lock, session }) {
   // Meant for an earlier copy. The new one must not do this: by the time it
   // has loaded, somebody may have asked it to stop.
   fs.rmSync(stopFile(home), { force: true })
-  const log = fs.openSync(logFile(home), 'w', 0o600)
+  const log = openLog(home)
   let child
   let ended = null
   try {
@@ -72,7 +100,7 @@ export async function start ({ cli, home, lock, session }) {
       windowsHide: true,
       cwd: home,
       stdio: ['ignore', log, log],
-      env: { ...process.env, TORRENT_HOME: home, TORRENT_SESSION: JSON.stringify(session) }
+      env: { ...process.env, TORRTOP_HOME: home, TORRTOP_SESSION: JSON.stringify(session) }
     })
   } finally { fs.closeSync(log) }
   child.on('error', () => { ended = 1 }).on('exit', code => { ended = code ?? 1 })
@@ -81,7 +109,7 @@ export async function start ({ cli, home, lock, session }) {
     await sleep(50)
   }
   // Something small can be finished already.
-  if (ended !== 0) throw new Error(`Could not go on in the background. The reason may be in ${logFile(home)}`)
+  if (ended !== 0) throw new Error(`Could not go on in the background. The reason may be at the end of ${logFile(home)}`)
 }
 
 /** Asks the background copy to save and stop. Returns false when it does not answer. */

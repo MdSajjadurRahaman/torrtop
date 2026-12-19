@@ -325,6 +325,22 @@ test('a pause while the details arrive is kept', async t => {
   await until(engine, () => e.status === 'done')
 })
 
+test('warnings from a torrent are passed on with their entry, not shown', async t => {
+  const { make } = setup(t)
+  const engine = make()
+  const heard = []
+  const shown = []
+  engine.on('torrentWarning', (entry, err) => heard.push([entry.name, err.message]))
+  engine.on('warning', text => shown.push(text))
+  const loading = await engine.add(`magnet:?xt=urn:btih:${'d'.repeat(40)}&dn=lost`)
+  const loaded = await engine.add(torrentPath, { all: true })
+  await until(engine, () => loading.torrent && loaded.torrent)
+  loading.torrent.emit('warning', new Error('tracker did not answer'))
+  loaded.torrent.emit('warning', new Error('peer went away'))
+  assert.deepEqual(heard, [['lost', 'tracker did not answer'], ['demo', 'peer went away']])
+  assert.deepEqual(shown, [])
+})
+
 test('adds to another folder when asked', async t => {
   const { make, out } = setup(t)
   const engine = make()

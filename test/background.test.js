@@ -33,7 +33,7 @@ let n = 0
 function setup (t) {
   const home = path.join(tmp, `home${n++}`)
   const run = (...args) => new Promise(resolve => {
-    const env = { ...process.env, TORRENT_HOME: path.relative(tmp, home), TORRENT_OFFLINE: '1' }
+    const env = { ...process.env, TORRTOP_HOME: path.relative(tmp, home), TORRTOP_OFFLINE: '1' }
     execFile(process.execPath, [cli, ...args], { env, cwd: tmp, timeout: 40_000 }, (err, stdout, stderr) => resolve({ code: err ? err.code : 0, text: stdout + stderr }))
       .stdin.end()
   })
@@ -113,7 +113,7 @@ async function direct (t, items) {
   const inbox = path.join(home, 'inbox')
   fs.mkdirSync(inbox, { recursive: true })
   for (const list of items) send(inbox, { items: list })
-  process.env.TORRENT_OFFLINE = '1'
+  process.env.TORRENT_OFFLINE = '1' // the older name, which still has to work
   t.after(() => { delete process.env.TORRENT_OFFLINE })
   const session = { dir: path.join(tmp, 'direct'), max: 1, share: false, limits: { down: 70_000, up: -1, slow: false } }
   const launch = () => start({ cli, home, lock, session })

@@ -29,11 +29,12 @@ Changes work the next time you start the app. Only the npm package is built, see
 To try things without touching your own list, use another folder for the app's data:
 
 ```bash
-TORRENT_HOME=/tmp/torrent-dev npm start -- --output /tmp/torrent-dev/files
+TORRTOP_HOME=/tmp/torrent-dev npm start -- --output /tmp/torrent-dev/files
 ```
 
-In PowerShell, set it first with `$env:TORRENT_HOME = "$env:TEMP\torrent-dev"`. Add
-`TORRENT_OFFLINE=1` in the same way to keep the app off the internet.
+In PowerShell, set it first with `$env:TORRTOP_HOME = "$env:TEMP\torrent-dev"`. Add
+`TORRTOP_OFFLINE=1` in the same way to keep the app off the internet. The older names
+`TORRENT_HOME` and `TORRENT_OFFLINE` still work.
 
 ## Make a change
 

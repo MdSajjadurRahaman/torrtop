@@ -1,6 +1,6 @@
 {
   "name": "torrtop",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A torrent client for your terminal that tells you in plain words why a download is slow, and plays the video while you wait",
   "keywords": [
     "torrent",

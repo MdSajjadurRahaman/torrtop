@@ -18,7 +18,7 @@ npx torrtop
 - **Ask why it is slow.** Press `w` to read the reason in plain words, and what to do about it
 - **Watch while it downloads.** Press `v` to play video and music before they are finished
 - **Change your mind.** Removing a torrent can be undone for 10 seconds, files included
-- **See what happens.** A live speed graph, a map of the pieces you have, and five colour themes
+- **See what happens.** A live speed graph, a map of the pieces you have, and eight colour themes, two of them for light backgrounds
 - Add magnet links, `.torrent` files and web addresses by pasting or dropping them
 - Choose which files to download, and where to save them
 - Set speed limits, or switch on slow mode when you need the connection
@@ -76,6 +76,10 @@ The bottom line shows the keys that suit the chosen torrent. Press `?` to see th
 
 Playing a file that is not finished needs mpv, VLC or, on macOS, IINA. Without them, the
 browser plays common formats such as MP4.
+
+If your terminal has a light background, press `t` until you see dawn or paper, the two themes
+made for it. torrtop starts with dawn by itself when the terminal says that its background is
+light, as some do in `COLORFGBG`. The colours you choose are kept for next time.
 
 ### In the background
 

@@ -1220,3 +1220,135 @@ test('a torrent that is added or brought back is never hidden by the filter', as
   await app.undo()
   assert.equal(app.current.name, 'one fish')
 })
+
+const savedEntries = engine => JSON.parse(fs.readFileSync(path.join(engine.home, 'state.json'), 'utf8')).entries
+
+test('sharing stops once it has uploaded as much as it downloaded', async t => {
+  const { make } = setup(t)
+  const engine = make()
+  const e = await engine.add(magnet, { all: true, share: true, goal: { ratio: 1 } })
+  await until(engine, () => e.status === 'seeding')
+  const stopped = once(engine, 'shared')
+  // Somebody else downloads everything from this app alone.
+  const other = new WebTorrent(offline)
+  t.after(() => new Promise(resolve => other.destroy(resolve)))
+  const copy = other.add(seed.torrentFile, { path: path.join(tmp, `other${n++}`) })
+  copy.once('ready', () => copy.addPeer(`127.0.0.1:${engine.client.torrentPort}`))
+  await until(engine, () => e.status === 'done', 30_000)
+  assert.deepEqual(await stopped, [e])
+  assert.ok(e.uploaded >= e.size, `uploaded ${e.uploaded} of ${e.size}`)
+  assert.deepEqual([e.share, e.torrent], [false, null])
+  const [saved] = savedEntries(engine)
+  assert.deepEqual([saved.status, saved.share, saved.goal], ['done', false, { ratio: 1 }])
+})
+
+test('sharing stops after the hours it was given, counting only time spent sharing', async t => {
+  const { make } = setup(t)
+  const engine = make({ goal: { hours: 2 / 3600 } }) // as from --share-until
+  const e = await engine.add(magnet, { all: true, share: true })
+  assert.deepEqual(e.goal, { hours: 2 / 3600 })
+  await until(engine, () => e.status === 'seeding')
+  assert.ok(e.seeded <= 1, `${e.seeded} seconds before it began`)
+  await until(engine, () => e.status === 'done')
+  assert.ok(e.seeded >= 2)
+  assert.deepEqual([e.share, e.torrent], [false, null])
+})
+
+test('what it uploaded while downloading counts, so a met goal means no sharing', async t => {
+  const { make } = setup(t)
+  const engine = make()
+  const e = await engine.add(torrentPath, { share: true, goal: { ratio: 1 } })
+  e.uploaded = 10_000_000 // more than it downloads
+  e.peers = [peer]
+  await engine.choose(e, e.files.map(() => true))
+  await until(engine, () => e.status === 'done')
+  assert.deepEqual([e.share, e.torrent], [false, null])
+})
+
+test('a goal that is met already keeps sharing off, and --share alone has no goal', async t => {
+  const { make } = setup(t)
+  const engine = make({ goal: { ratio: 1 } })
+  const e = await engine.add(magnet, { all: true, share: true, goal: null })
+  assert.equal(e.goal, null)
+  await until(engine, () => e.status === 'seeding')
+  e.seeded = 3600
+  assert.equal(await engine.setShare(e, { share: true, goal: { hours: 1 } }), true)
+  assert.deepEqual([e.status, e.share, e.torrent], ['done', false, null])
+  assert.equal(await engine.setShare(e, { share: true, goal: { hours: 2 } }), false)
+  assert.equal(e.status, 'seeding')
+  await engine.setShare(e, { share: false })
+  assert.deepEqual([e.status, e.share, e.torrent, e.goal], ['done', false, null, { hours: 2 }])
+  assert.equal(await engine.toggleShare(e), false)
+  assert.deepEqual([e.status, e.goal], ['seeding', { hours: 2 }])
+})
+
+test('a list saved before goals existed loads, and keeps sharing as it did', async t => {
+  const { make } = setup(t)
+  const first = make()
+  await first.close()
+  const hash = 'cd'.repeat(20)
+  // Exactly what the version before goals saved.
+  const old = {
+    hash, magnet: `magnet:?xt=urn:btih:${hash}`, name: 'older', dir: first.dir, files: [], status: 'paused',
+    autoAll: true, confirmed: true, share: true, uploaded: 7, size: 0, got: 0, addedAt: 1, error: null, recheck: false, known: []
+  }
+  const odd = { ...old, hash: 'ef'.repeat(20), name: 'odd', goal: { ratio: -1 }, seeded: 'x' }
+  fs.writeFileSync(path.join(first.home, 'state.json'), JSON.stringify({ version: 1, entries: [old, odd] }))
+  const engine = make({ goal: { ratio: 2 } })
+  assert.deepEqual(engine.entries.map(e => [e.name, e.share, e.goal, e.seeded, e.uploaded]),
+    [['older', true, null, 0, 7], ['odd', true, null, 0, 7]], 'no goal, so nothing stops early')
+  Object.assign(engine.entries[0], { goal: { hours: 3 }, seeded: 60 })
+  engine.save()
+  await engine.close()
+  const [again] = make().entries
+  assert.deepEqual([again.goal, again.seeded], [{ hours: 3 }, 60])
+})
+
+test('s asks until when to share, and esc changes nothing', async t => {
+  const { make } = setup(t)
+  const engine = make({ goal: { hours: 12 } })
+  const app = withApp(engine)
+  const e = engine.makeEntry({ hash: 'ab'.repeat(20), name: 'paused one', status: 'paused', confirmed: true })
+  engine.entries.push(e)
+  type(app, 's')
+  const { type: box, index, ratio, hours } = app.ui.modal
+  assert.deepEqual([box, index, ratio, hours], ['share', 0, '1', '12'], 'the goal from the command line is offered')
+  press(app, 'down', 'down', 'escape')
+  assert.deepEqual([e.share, e.goal, app.ui.modal], [false, null, null])
+
+  type(app, 's')
+  press(app, 'down')
+  app.onKey(undefined, { name: 'u', ctrl: true })
+  press(app, 'return')
+  assert.match(app.ui.modal.error, /number above 0/)
+  type(app, '2.5')
+  press(app, 'return')
+  await until(engine, () => app.ui.toast)
+  assert.deepEqual([e.share, e.goal, app.ui.modal], [true, { ratio: 2.5 }, null])
+  assert.match(app.ui.toast.text, /Will share after it finishes, until it has uploaded 2\.5 times/)
+
+  type(app, 's')
+  assert.equal(app.ui.modal.index, 1, 'it opens on what was chosen')
+  press(app, 'down', 'down', 'return')
+  await until(engine, () => e.goal === null)
+  assert.equal(e.share, true)
+  type(app, 's')
+  assert.equal(app.ui.modal.index, 3)
+  press(app, 'up', 'up', 'up', 'return')
+  await until(engine, () => !e.share)
+  assert.match(app.ui.toast.text, /Stops sharing when it finishes/)
+  assert.equal(savedEntries(engine).at(-1).share, false)
+})
+
+test('goals handed over by another command are used', async t => {
+  const { make, out } = setup(t)
+  const engine = make()
+  const inbox = path.join(out, 'inbox')
+  fs.mkdirSync(inbox, { recursive: true })
+  const app = new App(engine, { settingsFile: path.join(out, 'settings.json'), inbox })
+  // What "torrtop --share-until 6h <file>" leaves for the running copy.
+  fs.writeFileSync(path.join(inbox, '1.txt'), JSON.stringify({ items: [torrentPath], all: false, share: true, goal: { hours: 6 } }))
+  app.readInbox()
+  await until(engine, () => engine.entries.length === 1)
+  assert.deepEqual([engine.entries[0].share, engine.entries[0].goal], [true, { hours: 6 }])
+})

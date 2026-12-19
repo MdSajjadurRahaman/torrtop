@@ -16,12 +16,13 @@ const entry = (status, extra = {}) => ({
 const why = { short: 'Nobody connected has the missing parts', title: 'The 6 people connected do not have the parts you need.', tip: 'Leave it open. It goes on when somebody with the rest comes along.' }
 const facts = { found: 8, connected: 6, useful: 0, trackers: 3, answered: 240, dht: 120, limit: 5e5, status: 'downloading' }
 const limits = { type: 'limits', index: 0, down: '5M', up: '', slow: false }
+const share = index => ({ type: 'share', entry: entry('seeding', { seeded: 7200 }), index, ratio: '1', hours: '24' })
 
 test('every screen fills the window exactly, at any size', () => {
   const entries = ['metadata', 'choosing', 'queued', 'checking', 'downloading', 'paused', 'done', 'seeding', 'error'].map(s => entry(s))
   const rows = entries[0].files.map((file, i) => ({ file, i, on: true }))
   const modals = [null, { type: 'add', text: 'magnet:?'.repeat(40) }, { type: 'files', entry: entries[0], rows, index: 35 },
-    { type: 'remove', entry: entries[0], index: 1 }, { type: 'help' }, { type: 'why', entry: { ...entries[0], why, facts } }, limits, { type: 'quit', watching: true }, { type: 'play', entry: entry('downloading'), rows: entry('x').files.map((file, i) => ({ file, i })), index: 35 }]
+    { type: 'remove', entry: entries[0], index: 1 }, { type: 'help' }, { type: 'why', entry: { ...entries[0], why, facts } }, limits, share(1), share(2), { type: 'quit', watching: true }, { type: 'play', entry: entry('downloading'), rows: entry('x').files.map((file, i) => ({ file, i })), index: 35 }]
   for (const [w, h] of [[30, 8], [50, 14], [80, 24], [140, 45], [250, 70]]) {
     for (const [list, theme] of [[[], 'aurora'], [entries, 'aurora'], [entries, 'dawn']]) {
       for (const details of [false, true]) {
@@ -65,7 +66,7 @@ test('details show the piece map and files in a standard window', () => {
 
 test('every box fits with its closing line, at any height', () => {
   const modals = [{ type: 'add', text: '' }, { type: 'files', entry: entry('choosing'), rows: files(40), index: 35 },
-    { type: 'remove', entry: entry('done'), index: 1 }, { type: 'help' }, { type: 'why', entry: entry('downloading', { why, facts }) }, limits, { type: 'quit', watching: true }, { type: 'play', entry: entry('downloading'), rows: entry('x').files.map((file, i) => ({ file, i })), index: 35 }]
+    { type: 'remove', entry: entry('done'), index: 1 }, { type: 'help' }, { type: 'why', entry: entry('downloading', { why, facts }) }, limits, share(0), { type: 'quit', watching: true }, { type: 'play', entry: entry('downloading'), rows: entry('x').files.map((file, i) => ({ file, i })), index: 35 }]
   for (const h of [14, 16, 17, 18, 19, 24, 40]) {
     for (const modal of modals) assert.ok(screen(80, h, { modal: { ...modal } }).some(l => l.includes('\u2570')), `${modal.type} at ${h} rows`)
   }
@@ -238,4 +239,26 @@ test('a light theme draws dark text and a light track for the bars', t => {
   }, 80, 24).join('\n')
   assert.ok(drawn.includes(light.text) && drawn.includes(light.track))
   assert.ok(!drawn.includes(dark.text) && !drawn.includes(dark.track))
+})
+
+test('the box for sharing offers all four choices and explains the chosen one', () => {
+  for (const [index, hint] of [[0, /as soon as the download is done/], [1, /gives back as much as it took/], [2, /2h 0m so far/], [3, /until you press s again/]]) {
+    const text = screen(80, 24, { modal: share(index) }).join('\n')
+    for (const choice of [/No\s+stop sharing/, /Until\s+1.?x uploaded/, /For\s+24.?\s?hours/, /Always\s+keep sharing/]) assert.match(text, choice)
+    assert.match(text, hint)
+  }
+  const wrong = screen(80, 24, { modal: { ...share(1), ratio: '', error: 'Type a number above 0, such as 1 or 2.5' } }).join('\n')
+  assert.match(wrong, /Type a number above 0/)
+})
+
+test('a torrent that shares until a goal says how far it is', () => {
+  const at = e => screen(140, 24, { entries: [e], details: true }).join('\n')
+  const ratio = at(entry('seeding', { share: true, goal: { ratio: 2 }, uploaded: 5e8 }))
+  assert.match(ratio, /500 MB of 2\.00 GB shared/)
+  assert.match(ratio, /shares until 2\.00 GB is uploaded/)
+  const hours = at(entry('seeding', { share: true, goal: { hours: 24 }, seeded: 3600, uploaded: 5e8 }))
+  assert.match(hours, /500 MB shared, stops in 23h 0m/)
+  assert.match(hours, /shares for 24 hours when finished/)
+  assert.match(at(entry('seeding', { share: true, goal: null, uploaded: 5e8 })), /500 MB shared {2}.*keeps sharing when finished/s)
+  assert.match(at(entry('downloading')), /stops when finished/)
 })

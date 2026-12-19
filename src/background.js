@@ -5,6 +5,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { clean, unfinished } from './format.js'
+import { goalText, validGoal } from './goal.js'
 import { receive, send } from './inbox.js'
 import { holder } from './lock.js'
 
@@ -22,6 +23,7 @@ export async function work (engine, { home, inbox, signal }) {
   engine.takeAll = true // nobody is here to choose files
   engine.on('warning', log)
   engine.on('finished', e => log(`Finished: ${e.name}`))
+  engine.on('shared', e => log(`Stopped sharing at its goal (${goalText(e.goal)}): ${e.name}`))
   // Trackers and peers that do not answer. Too much for the screen, but it
   // helps to find out later why something did not download. Each text once.
   const seen = new WeakMap()
@@ -66,9 +68,15 @@ export async function work (engine, { home, inbox, signal }) {
  * copy that it takes over from (its session.json, or null), then the usual ones.
  */
 export function carryOn (before, given, usual) {
-  const ok = { dir: typeof before?.dir === 'string', max: Number.isInteger(before?.max) && before.max > 0, share: typeof before?.share === 'boolean' }
-  const pick = key => given[key] ?? (ok[key] ? before[key] : usual[key])
-  return { dir: pick('dir'), max: pick('max'), share: pick('share'), limits: before?.limits }
+  const ok = {
+    dir: typeof before?.dir === 'string',
+    max: Number.isInteger(before?.max) && before.max > 0,
+    share: typeof before?.share === 'boolean',
+    goal: validGoal(before?.goal)
+  }
+  // A goal of null, from --share alone, is given too: it means no goal.
+  const pick = key => given[key] !== undefined ? given[key] : ok[key] ? before[key] : usual[key] ?? null
+  return { dir: pick('dir'), max: pick('max'), share: pick('share'), goal: pick('goal'), limits: before?.limits }
 }
 
 /**

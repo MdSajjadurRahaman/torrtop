@@ -6,6 +6,7 @@ import WebTorrent from 'webtorrent'
 import parseTorrent, { toTorrentFile } from 'parse-torrent'
 import FSChunkStore from 'fs-chunk-store'
 import { missing, spaceProblem } from './format.js'
+import { goalMet, validGoal } from './goal.js'
 import { effective } from './limits.js'
 import { Media } from './media.js'
 import { guardUdp, publicTrackers } from './network.js'
@@ -85,9 +86,12 @@ export async function load (text) {
  *
  * Entry status: metadata, choosing, queued, checking, downloading, paused,
  * done, seeding, error.
+ *
+ * Events: choose, finished, shared (sharing stopped at its goal), warning,
+ * torrentWarning, fatal.
  */
 export class Engine extends EventEmitter {
-  constructor ({ home, dir, max = 3, stallAfter = 300, undoFor = 10, share = false, down = -1, up = -1, unclean = false, client = {} }) {
+  constructor ({ home, dir, max = 3, stallAfter = 300, undoFor = 10, share = false, goal = null, down = -1, up = -1, unclean = false, client = {} }) {
     super()
     this.home = home
     this.dir = path.resolve(dir)
@@ -95,6 +99,7 @@ export class Engine extends EventEmitter {
     this.stallAfter = stallAfter // seconds without data before the next one may start
     this.limits = { down, up, slow: false }
     this.share = share
+    this.goal = validGoal(goal) ? goal : null // when new torrents stop sharing
     this.undoFor = undoFor // seconds in which a removal can be undone
     this.removed = [] // { entry, index, deleteFiles, stopped, timer }, latest last
     this.media = new Media(this)
@@ -151,6 +156,9 @@ export class Engine extends EventEmitter {
       autoAll: s.autoAll ?? false,
       confirmed: s.confirmed ?? false,
       share: s.share ?? this.share,
+      // Lists saved before goals existed have none: they keep sharing, as they did.
+      goal: validGoal(s.goal) ? s.goal : null,
+      seeded: Number.isFinite(s.seeded) && s.seeded > 0 ? s.seeded : 0, // seconds shared after finishing
       uploaded: s.uploaded ?? 0,
       size: s.size ?? 0,
       got: s.got ?? 0,
@@ -170,7 +178,7 @@ export class Engine extends EventEmitter {
   save () {
     if (this.sealed) return
     const keep = ['hash', 'magnet', 'name', 'dir', 'files', 'status', 'autoAll', 'confirmed',
-      'share', 'uploaded', 'size', 'got', 'addedAt', 'error', 'recheck', 'known']
+      'share', 'goal', 'seeded', 'uploaded', 'size', 'got', 'addedAt', 'error', 'recheck', 'known']
     // What can still be undone is saved too: after a crash it is simply back.
     const all = [...this.entries]
     for (const p of this.removed.toReversed()) all.splice(p.index, 0, p.entry)
@@ -222,7 +230,7 @@ export class Engine extends EventEmitter {
     if (entry.status === 'seeding') this.launch(entry)
   }
 
-  async add (text, { all = false, dir, share } = {}) {
+  async add (text, { all = false, dir, share, goal } = {}) {
     const { parsed, magnet } = await load(text)
     // Finish removing the same one first, so that nothing is deleted later on.
     const leaving = this.removed.find(p => p.entry.hash === parsed.infoHash)
@@ -237,6 +245,8 @@ export class Engine extends EventEmitter {
       autoAll: all,
       dir: dir ? path.resolve(dir) : undefined,
       share,
+      // null from --share means no goal, so only a missing one takes the usual.
+      goal: goal === undefined ? this.goal : goal,
       status: 'metadata'
     })
     if (parsed.files) this.gotMetadata(entry, parsed)
@@ -386,14 +396,25 @@ export class Engine extends EventEmitter {
     return { url: await this.media.address(entry, index) }
   }
 
-  async toggleShare (entry) {
-    entry.share = !entry.share
+  toggleShare (entry) { return this.setShare(entry, { share: !entry.share }) }
+
+  /**
+   * Sets whether it shares after it finishes, and until when. Returns true when
+   * it is finished and has already shared that much, so sharing stays off.
+   */
+  async setShare (entry, { share, goal = entry.goal }) {
+    entry.share = !!share
+    entry.goal = validGoal(goal) ? goal : null
+    const finished = ['done', 'seeding'].includes(entry.status)
+    const enough = entry.share && finished && goalMet(entry)
+    if (enough) entry.share = false
     if (entry.share && entry.status === 'done') this.launch(entry)
     else if (!entry.share && entry.status === 'seeding') {
       entry.status = 'done'
       await this.stop(entry)
     }
     this.save()
+    return enough
   }
 
   /** Takes it off the list now, and deletes its files when undo is over. */
@@ -560,6 +581,19 @@ export class Engine extends EventEmitter {
     })
   }
 
+  // It has shared as much as was asked: it stops like a pause would.
+  async shared (entry) {
+    entry.status = 'done'
+    entry.share = false
+    // Said at once: the background copy sees nothing left to do and closes
+    // before the connections have finished closing.
+    this.emit('shared', entry)
+    await this.stop(entry)
+    entry.known = [] // no reason to keep their addresses
+    this.save()
+    this.pump()
+  }
+
   checkDone (entry) {
     const t = entry.torrent
     if (!t?.ready) return
@@ -569,6 +603,8 @@ export class Engine extends EventEmitter {
     try { this.createEmptyFiles(entry) } catch (err) { return this.fail(entry, err) }
     entry.got = entry.size
     entry.history = []
+    // What it uploaded while downloading counts, so the goal may be met already.
+    if (entry.share && goalMet(entry)) entry.share = false
     entry.status = entry.share ? 'seeding' : 'done'
     const finish = entry.share ? Promise.resolve(this.saveProgress(entry)) : this.stop(entry)
     Promise.all([finish, marked]).then(() => {
@@ -682,6 +718,11 @@ export class Engine extends EventEmitter {
         if (e.history.length > 400) e.history.shift()
         e.idle = e.down > 0 ? 0 : e.idle + 1
         if (e.idle === this.stallAfter) this.pump()
+      }
+      // Seconds, not clock time, like idle: a computer that sleeps shares nothing.
+      if (e.status === 'seeding' && e.torrent?.ready) {
+        e.seeded++
+        if (goalMet(e)) this.shared(e)
       }
       this.review(e)
     }

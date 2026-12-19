@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { carryOn, handOver, sessionFile, start, stop, work, working } from './background.js'
 import { bytes, clean, truncate, unfinished } from './format.js'
+import { GOAL_ADVICE, goalWords, readGoal, validGoal } from './goal.js'
 import { dataFolder, fromEnv } from './home.js'
 import { send, waiting } from './inbox.js'
 import { ADVICE, readLimit, savedLimits } from './limits.js'
@@ -25,6 +26,10 @@ const USAGE = `torrtop: download torrents in your terminal
       --down <speed>      download limit, for example 5M or 500k
       --up <speed>        upload limit (press l in the app to change both)
       --share             keep sharing new torrents after they finish
+      --share-until <goal>
+                          or share them until a goal: 1x stops once it has
+                          uploaded as much as it downloaded, 24h after a day
+                          (press s in the app to change it for one torrent)
 
   -b, --background        download without a window, every file of each torrent
       --status            show what is downloading
@@ -49,6 +54,7 @@ try {
       down: { type: 'string' },
       up: { type: 'string' },
       share: { type: 'boolean' },
+      'share-until': { type: 'string' },
       background: { type: 'boolean', short: 'b' },
       status: { type: 'boolean' },
       stop: { type: 'boolean' },
@@ -75,6 +81,11 @@ const max = Number(opts.max ?? 3)
 if (!Number.isInteger(max) || max < 1) fail('--max needs a whole number of 1 or more')
 const down = limit('down')
 const up = limit('up')
+// --share-until shares with a goal, --share alone without one.
+const goal = opts['share-until'] === undefined ? undefined : readGoal(opts['share-until'])
+if (goal === null) fail(`--share-until: ${GOAL_ADVICE}`)
+const sharing = opts.share || goal ? true : undefined
+const shareGoal = goal ?? (opts.share ? null : undefined)
 
 let home
 try { home = path.resolve(fromEnv('HOME') || dataFolder(os.homedir())) } catch (err) { fail(err.message) }
@@ -95,7 +106,7 @@ const readJson = file => { try { return JSON.parse(fs.readFileSync(file, 'utf8')
 
 const handed = fromEnv('SESSION') // what the window gave start() in background.js
 if (opts.background && handed) {
-  const { dir, max, share, limits } = JSON.parse(handed)
+  const { dir, max, share, goal, limits } = JSON.parse(handed)
   const held = take(lock, { background: true })
   if (!held) fail('Another copy is already running.')
   process.on('exit', () => release(lock))
@@ -104,7 +115,7 @@ if (opts.background && handed) {
   for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => ended.abort())
   process.on('SIGHUP', () => {}) // the terminal may close, that is the point
   const { Engine } = await import('./engine.js')
-  const engine = new Engine({ home, dir, max, share, unclean: held.unclean, client })
+  const engine = new Engine({ home, dir, max, share, goal, unclean: held.unclean, client })
   engine.setLimits(limits)
   const crash = err => {
     try { engine.save() } catch {}
@@ -126,7 +137,8 @@ if (opts.status) {
   console.log(!held ? 'Not running.' : held.background ? 'Running in the background.' : 'Open in another window.')
   for (const e of readJson(path.join(home, 'state.json'))?.entries ?? []) {
     const percent = e.size && !['done', 'seeding'].includes(e.status) ? `, ${Math.floor(e.got / e.size * 100)}% of ${bytes(e.size)}` : ''
-    console.log(`  ${truncate(clean(e.name), 60)}: ${LABEL[e.status] ?? 'Unknown'}${percent}`)
+    const until = e.status === 'seeding' && validGoal(e.goal) ? ` ${goalWords(e.goal)}` : ''
+    console.log(`  ${truncate(clean(e.name), 60)}: ${LABEL[e.status] ?? 'Unknown'}${percent}${until}`)
   }
   process.exit(0)
 }
@@ -142,7 +154,8 @@ const message = {
   items: positionals.map(p => fs.existsSync(p) ? path.resolve(p) : p),
   all: !!opts.all,
   dir: opts.output ? path.resolve(expandHome(opts.output)) : undefined,
-  share: opts.share ? true : undefined
+  share: sharing,
+  goal: shareGoal
 }
 function sent () {
   console.log('Sent to the copy that is already running.')
@@ -196,7 +209,7 @@ if (opts.background || (held && !terminal)) {
   }
   if (good.length) send(inbox, message)
   const limits = { down, up, ...savedLimits(readJson(settingsFile), given) }
-  await goOn({ dir: message.dir ?? usual.dir, max, share: !!opts.share, limits })
+  await goOn({ dir: message.dir ?? usual.dir, max, share: !!sharing, goal: shareGoal ?? null, limits })
   console.log('Downloading in the background. Run torrtop to see it, or torrtop --stop to stop.')
   process.exit(0)
 }
@@ -219,8 +232,8 @@ if (!held) fail('Already running in another window.')
 process.on('exit', () => release(lock))
 
 const [{ Engine }, { App }] = await Promise.all([import('./engine.js'), import('./app.js')])
-const session = carryOn(before, { dir: message.dir, max: opts.max && max, share: message.share }, usual)
-const engine = new Engine({ home, dir: session.dir, max: session.max, share: session.share, down, up, unclean: held.unclean, client })
+const session = carryOn(before, { dir: message.dir, max: opts.max && max, share: message.share, goal: message.goal }, usual)
+const engine = new Engine({ home, dir: session.dir, max: session.max, share: session.share, goal: session.goal, down, up, unclean: held.unclean, client })
 const app = new App(engine, { settingsFile, inbox, given, limits: session.limits })
 
 app.onQuit = async ({ background } = {}) => {
@@ -232,7 +245,7 @@ app.onQuit = async ({ background } = {}) => {
   }
   if (background) {
     release(lock)
-    await goOn({ dir: engine.dir, max: engine.max, share: engine.share, limits: engine.limits })
+    await goOn({ dir: engine.dir, max: engine.max, share: engine.share, goal: engine.goal, limits: engine.limits })
     process.stdout.write('Going on in the background. Run torrtop to see it, or torrtop --stop to stop.\n')
     const waiting = engine.entries.filter(e => e.status === 'choosing').length
     if (waiting) process.stdout.write(`${waiting} ${waiting === 1 ? 'waits' : 'wait'} until you choose the files in the app.\n`)

@@ -185,8 +185,32 @@ test('a window keeps the options of the background copy, unless given again', as
   const saved = JSON.parse(fs.readFileSync(path.join(home, 'session.json'), 'utf8'))
   assert.deepEqual(saved, session)
   const usual = { dir: '/usual', max: 3, share: false }
-  assert.deepEqual(carryOn(saved, {}, usual), { dir: session.dir, max: 1, share: false, limits: session.limits })
-  assert.deepEqual(carryOn(saved, { dir: '/new', max: 5, share: true }, usual), { dir: '/new', max: 5, share: true, limits: session.limits })
-  assert.deepEqual(carryOn(null, {}, usual), { ...usual, limits: undefined })
-  assert.deepEqual(carryOn({ dir: 5, max: 'x' }, {}, usual), { ...usual, limits: undefined })
+  assert.deepEqual(carryOn(saved, {}, usual), { dir: session.dir, max: 1, share: false, goal: null, limits: session.limits })
+  assert.deepEqual(carryOn(saved, { dir: '/new', max: 5, share: true }, usual), { dir: '/new', max: 5, share: true, goal: null, limits: session.limits })
+  assert.deepEqual(carryOn(null, {}, usual), { ...usual, goal: null, limits: undefined })
+  assert.deepEqual(carryOn({ dir: 5, max: 'x', goal: { ratio: -1 } }, {}, usual), { ...usual, goal: null, limits: undefined })
+  // A goal is kept like the rest, and --share alone (a goal of null) gives it up.
+  const sharing = { ...saved, share: true, goal: { ratio: 2 } }
+  assert.deepEqual(carryOn(sharing, {}, usual).goal, { ratio: 2 })
+  assert.deepEqual(carryOn(sharing, { share: true, goal: null }, usual).goal, null)
+  assert.deepEqual(carryOn(sharing, { share: true, goal: { hours: 6 } }, usual).goal, { hours: 6 })
+})
+
+test('shares until its goal in the background, then stops by itself', async t => {
+  const { home, run, lock, entries } = setup(t)
+  const { code, text } = await run('--background', magnet, '-o', 'goal', '--share-until', '0.001h')
+  assert.equal(code, 0, text)
+  await until(() => fs.existsSync(path.join(home, 'state.json')) && entries().some(e => e.status === 'seeding'), 'sharing')
+  assert.match((await run('--status')).text, /Finished, sharing for 0\.001 hours/)
+  await until(() => !fs.existsSync(lock), 'the end')
+  const [e] = entries()
+  assert.deepEqual([e.status, e.share, e.goal], ['done', false, { hours: 0.001 }])
+  assert.match(fs.readFileSync(path.join(home, 'background.log'), 'utf8'), /Stopped sharing at its goal \(0\.001h\): demo\.bin/)
+})
+
+test('a goal that cannot be read is refused at once', async t => {
+  const { run } = setup(t)
+  const { code, text } = await run('--share-until', 'soon', dead('a'))
+  assert.equal(code, 1)
+  assert.match(text, /--share-until: Type a goal such as 1x/)
 })

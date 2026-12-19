@@ -10,6 +10,7 @@ import { goalMet, validGoal } from './goal.js'
 import { effective } from './limits.js'
 import { Media } from './media.js'
 import { guardUdp, publicTrackers } from './network.js'
+import { ahead, moved } from './order.js'
 import { quarantine } from './quarantine.js'
 import { expandHome, freeSpace, inside, safePath, windows, writeAtomic } from './system.js'
 import { explain } from './why.js'
@@ -513,12 +514,50 @@ export class Engine extends EventEmitter {
 
   get active () { return this.running.filter(e => !this.gaveUpPlace(e)).length }
 
+  // The list's order is the line: the first one waiting starts first.
   pump () {
     if (this.closed) return
     for (const e of this.entries) {
-      if (this.active >= this.max || this.running.length >= Math.max(this.max, MOST)) break
-      if (e.status === 'queued' && !e.stopping) this.launch(e)
+      if (e.status !== 'queued' || e.stopping) continue
+      // Asked to start now: it does not wait for a free place.
+      if (e.now) { this.launch(e); continue }
+      if (this.active < this.max && this.running.length < Math.max(this.max, MOST)) this.launch(e)
     }
+  }
+
+  // ---- order ----
+
+  /**
+   * Moves it up (by < 0) or down in the list, past `by` of the ones in
+   * `among`, which is what the filter shows. The ones it hides keep their
+   * order. Returns true when it moved. The order is saved, so it stays.
+   */
+  move (entry, by, among = this.entries) {
+    const list = moved(this.entries, entry, by, among)
+    if (!list) return false
+    this.entries = list
+    this.save()
+    this.pump()
+    return true
+  }
+
+  /**
+   * Starts it now, even when as many run as may. It goes first in line, so it
+   * is also among the first to go on after a restart. Says what happened:
+   * started, waiting (it is still finding its details or is being paused),
+   * choosing (somebody has to choose its files first), running, finished or gone.
+   */
+  startNow (entry) {
+    if (!this.entries.includes(entry)) return 'gone'
+    if (['done', 'seeding'].includes(entry.status)) return 'finished'
+    if (['checking', 'downloading'].includes(entry.status)) return 'running'
+    this.resume(entry)
+    this.entries = ahead(this.entries, entry)
+    entry.now = true // also once the files are chosen or the details arrive
+    this.save()
+    if (entry.status === 'choosing') return 'choosing'
+    this.pump()
+    return ['queued', 'metadata'].includes(entry.status) ? 'waiting' : 'started'
   }
 
   nameTaken (entry) {
@@ -529,6 +568,7 @@ export class Engine extends EventEmitter {
   }
 
   launch (entry) {
+    entry.now = false
     const sharing = entry.status === 'done' || entry.status === 'seeding'
     entry.status = sharing ? 'seeding' : 'checking'
     let bitfield

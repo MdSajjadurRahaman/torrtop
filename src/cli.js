@@ -12,7 +12,7 @@ import { send, waiting } from './inbox.js'
 import { ADVICE, readLimit, savedLimits } from './limits.js'
 import { holder, release, take } from './lock.js'
 import { expandHome, writeAtomic } from './system.js'
-import { LABEL } from './view.js'
+import { inLine, LABEL } from './view.js'
 
 const USAGE = `torrtop: download torrents in your terminal
 
@@ -135,10 +135,11 @@ if (opts.background && handed) {
 let held = holder(lock)
 if (opts.status) {
   console.log(!held ? 'Not running.' : held.background ? 'Running in the background.' : 'Open in another window.')
-  for (const e of readJson(path.join(home, 'state.json'))?.entries ?? []) {
+  const entries = readJson(path.join(home, 'state.json'))?.entries ?? []
+  for (const e of entries) {
     const percent = e.size && !['done', 'seeding'].includes(e.status) ? `, ${Math.floor(e.got / e.size * 100)}% of ${bytes(e.size)}` : ''
     const until = e.status === 'seeding' && validGoal(e.goal) ? ` ${goalWords(e.goal)}` : ''
-    console.log(`  ${truncate(clean(e.name), 60)}: ${LABEL[e.status] ?? 'Unknown'}${percent}${until}`)
+    console.log(`  ${truncate(clean(e.name), 60)}: ${e.status === 'queued' ? inLine(entries, e) : LABEL[e.status] ?? 'Unknown'}${percent}${until}`)
   }
   process.exit(0)
 }

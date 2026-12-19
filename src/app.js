@@ -261,6 +261,8 @@ export class App {
     if (this.ui.typing) return this.onFilterKey(s, key)
 
     const e = this.current
+    // With shift, the chosen one moves in line instead of the cursor.
+    if (key.shift && ['up', 'down', 'k', 'j'].includes(key.name)) return this.moveInLine(['up', 'k'].includes(key.name) ? -1 : 1)
     switch (key.name) {
       case 'up': case 'k': this.ui.index--; return
       case 'down': case 'j': this.ui.index++; return
@@ -300,6 +302,7 @@ export class App {
       case 'w': return this.openWhy(e)
       case 'v': return this.askPlay(e)
       case 's': return this.openShare(e)
+      case 'n': return this.startNow(e)
       case 'o': return this.reveal(e)
       case 'r': case 'x': case 'delete': case 'backspace': this.ui.modal = { type: 'remove', entry: e, index: 0 }
     }
@@ -307,7 +310,8 @@ export class App {
 
   onFilterKey (s, key) {
     const { ui } = this
-    if (key.name === 'up') ui.index = Math.max(0, ui.index - 1)
+    if (key.shift && (key.name === 'up' || key.name === 'down')) this.moveInLine(key.name === 'up' ? -1 : 1)
+    else if (key.name === 'up') ui.index = Math.max(0, ui.index - 1)
     else if (key.name === 'down') ui.index = Math.max(0, Math.min(ui.index + 1, this.shown.length - 1))
     else if (key.name === 'escape') { ui.typing = false; this.setFilter('') }
     else if (key.name === 'return') ui.typing = false
@@ -476,6 +480,27 @@ export class App {
     } else if (field && key.name === 'backspace') m[field] = m[field].slice(0, -1)
     else if (field && key.ctrl && key.name === 'u') m[field] = ''
     else if (field && !key.ctrl && !key.meta && /^[\d.]$/.test(s ?? '') && m[field].length < 6) m[field] += s
+  }
+
+  // Moves the chosen one past its neighbour in what is shown. With a filter,
+  // the ones it hides stay where they are.
+  moveInLine (by) {
+    const e = this.current
+    if (!e) return
+    if (!this.engine.move(e, by, this.shown)) return this.say(by < 0 ? 'Already first in the list' : 'Already last in the list')
+    this.ui.index = this.shown.indexOf(e)
+  }
+
+  startNow (e) {
+    const result = this.engine.startNow(e)
+    if (this.shown.includes(e)) this.ui.index = this.shown.indexOf(e)
+    if (result === 'finished') return this.say('This one is already finished')
+    if (result === 'running') return this.say('This one is already downloading')
+    if (result === 'choosing') return this.openFiles(e) // it starts once they are chosen
+    if (result === 'waiting') {
+      return this.say(e.status === 'metadata' ? `Starts as soon as its details arrive: ${e.name}` : `Starts in a moment: ${e.name}`)
+    }
+    if (result === 'started') this.say(`Starting now: ${e.name}`)
   }
 
   removeEntry (entry, deleteFiles) {

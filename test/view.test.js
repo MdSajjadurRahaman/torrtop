@@ -262,3 +262,12 @@ test('a torrent that shares until a goal says how far it is', () => {
   assert.match(at(entry('seeding', { share: true, goal: null, uploaded: 5e8 })), /500 MB shared {2}.*keeps sharing when finished/s)
   assert.match(at(entry('downloading')), /stops when finished/)
 })
+
+test('a waiting torrent says where it is in line, and offers to start now', () => {
+  const entries = [entry('downloading', { name: 'one' }), entry('queued', { name: 'two' }), entry('queued', { name: 'three' })]
+  const text = screen(100, 30, { entries, index: 2 }).join('\n')
+  assert.match(text, /Next in line/)
+  assert.match(text, /2nd in line/)
+  assert.match(text, /n start now/)
+  assert.match(screen(80, 24, { modal: { type: 'help', top: 0 } }).join('\n'), /start it now/)
+})

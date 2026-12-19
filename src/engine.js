@@ -585,10 +585,12 @@ export class Engine extends EventEmitter {
   async shared (entry) {
     entry.status = 'done'
     entry.share = false
+    // Said at once: the background copy sees nothing left to do and closes
+    // before the connections have finished closing.
+    this.emit('shared', entry)
     await this.stop(entry)
     entry.known = [] // no reason to keep their addresses
     this.save()
-    this.emit('shared', entry)
     this.pump()
   }
 

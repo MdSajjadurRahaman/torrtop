@@ -5,6 +5,7 @@ import readline from 'node:readline'
 import { normalizeInput, STARTED } from './engine.js'
 import { working } from './background.js'
 import { matching } from './format.js'
+import { goalText, goalWords, readGoal } from './goal.js'
 import { receive } from './inbox.js'
 import { ADVICE, limitText, readLimit, savedLimits } from './limits.js'
 import { notification, title, TITLE } from './notify.js'
@@ -81,6 +82,7 @@ export class App {
 
     this.engine.on('choose', e => this.openFiles(e))
     this.engine.on('finished', e => this.finished(e))
+    this.engine.on('shared', e => this.say(`Stopped sharing at its goal (${goalText(e.goal)}): ${e.name}`))
     this.engine.on('warning', text => this.say(text, true))
     this.began = performance.now()
     this.frames = setInterval(() => this.draw(), 100)
@@ -297,10 +299,7 @@ export class App {
       case 'f': return this.openFiles(e)
       case 'w': return this.openWhy(e)
       case 'v': return this.askPlay(e)
-      case 's':
-        this.attempt(this.engine.toggleShare(e))
-        this.say(e.share ? 'Will keep sharing after it finishes' : 'Stops sharing when it finishes')
-        return
+      case 's': return this.openShare(e)
       case 'o': return this.reveal(e)
       case 'r': case 'x': case 'delete': case 'backspace': this.ui.modal = { type: 'remove', entry: e, index: 0 }
     }
@@ -355,6 +354,7 @@ export class App {
       return
     }
     if (m.type === 'limits') return this.onLimitsKey(m, s, key, move)
+    if (m.type === 'share') return this.onShareKey(m, s, key)
     if (key.name === 'up' || key.name === 'k') return move(-1)
     if (key.name === 'down' || key.name === 'j') return move(1)
     if (m.type === 'play') {
@@ -440,6 +440,42 @@ export class App {
     } else if (way && key.name === 'backspace') m[way] = m[way].slice(0, -1)
     else if (way && key.ctrl && key.name === 'u') m[way] = ''
     else if (way && !key.ctrl && !key.meta && /^[\d.kmg]$/i.test(s ?? '') && m[way].length < 12) m[way] += s
+  }
+
+  // The box that asks how long to share: stop, until a goal, or always.
+  openShare (entry) {
+    const goal = entry.goal ?? this.engine.goal
+    this.ui.modal = {
+      type: 'share',
+      entry,
+      index: !entry.share ? 0 : !entry.goal ? 3 : entry.goal.ratio ? 1 : 2,
+      ratio: goalText(goal?.ratio ? goal : { ratio: 1 }).slice(0, -1),
+      hours: goalText(goal?.hours ? goal : { hours: 24 }).slice(0, -1)
+    }
+  }
+
+  onShareKey (m, s, key) {
+    const field = ['', 'ratio', 'hours', ''][m.index]
+    m.error = null
+    if (key.name === 'up') m.index = (m.index + 3) % 4
+    else if (key.name === 'down' || key.name === 'tab') m.index = (m.index + 1) % 4
+    else if (key.name === 'return') {
+      let choice = { share: m.index > 0, goal: null }
+      if (field) {
+        const goal = readGoal(`${m[field]}${field === 'ratio' ? 'x' : 'h'}`)
+        if (!goal) { m.error = 'Type a number above 0, such as 1 or 2.5'; return }
+        choice = { share: true, goal }
+      }
+      const { entry } = m
+      this.closeModal()
+      this.attempt(this.engine.setShare(entry, choice).then(enough => {
+        if (enough) this.say('It has already shared that much, so sharing stays off')
+        else if (!entry.share) this.say(entry.status === 'done' ? 'Not sharing' : 'Stops sharing when it finishes')
+        else this.say(`${['done', 'seeding'].includes(entry.status) ? 'Shares' : 'Will share after it finishes,'} ${goalWords(entry.goal)}`)
+      }))
+    } else if (field && key.name === 'backspace') m[field] = m[field].slice(0, -1)
+    else if (field && key.ctrl && key.name === 'u') m[field] = ''
+    else if (field && !key.ctrl && !key.meta && /^[\d.]$/.test(s ?? '') && m[field].length < 6) m[field] += s
   }
 
   removeEntry (entry, deleteFiles) {

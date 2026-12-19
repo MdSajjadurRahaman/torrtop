@@ -104,6 +104,7 @@ Start with a verb and say what changes for people, for example "Filter the list 
 | `src/engine.js` | The torrent list, queue, saving and resuming (uses WebTorrent) |
 | `src/why.js` | Finds the reason for a slow download |
 | `src/limits.js` | Speed limits and slow mode |
+| `src/goal.js` | When sharing stops: after uploading enough, or after some hours |
 | `src/background.js` | Downloading without a window |
 | `src/lock.js`, `src/inbox.js` | Keep two copies from using the list at once, and pass links between them |
 | `src/media.js`, `src/player.js` | Let a player read a file that is not finished, and find a player |

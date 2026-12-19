@@ -1,4 +1,5 @@
 import { bytes, clean, duration, matching, missing, pad, padStart, spaceProblem, speed, truncate, unfinished, width } from './format.js'
+import { goalWords, target, timeLeft } from './goal.js'
 import { effective, SLOW } from './limits.js'
 import { playable } from './player.js'
 import { fileManager, shortPath } from './system.js'
@@ -27,7 +28,7 @@ export const HELP = [
   ['w', 'Why is it slow? Shows the reason and what to do'],
   ['v', 'Play a video or music, also while it downloads'],
   ['f', 'Choose which files to download'],
-  ['s', 'Keep sharing after it finishes, on or off'],
+  ['s', 'Share after it finishes: no, until a goal, or always'],
   ['o', `Show the files in ${fileManager()}`],
   ['r, u', 'Remove from the list, or undo that for 10 seconds'],
   ['l', 'Change speed limits, or switch on slow mode'],
@@ -160,11 +161,18 @@ function statusLine (ui, e, w) {
         d(amount), d(peers), paint(THEMES[ui.theme].up, `↑ ${speed(e.up)}`)
       ], w)
     case 'seeding': return parts([paint(GOOD, LABEL.seeding), paint(THEMES[ui.theme].up, `↑ ${speed(e.up)}`),
-      d(`${bytes(e.uploaded)} shared`), d(peers)], w)
+      d(sharedSoFar(e)), d(peers)], w)
     case 'done': return paint(GOOD, LABEL.done) + sep + d(bytes(e.size))
     case 'error': return paint(BAD, `${LABEL.error}: ${clean(e.error ?? 'unknown problem')}`)
     default: return d(LABEL[e.status]) + sep + d(amount)
   }
+}
+
+// How far it is from the point where it stops sharing.
+function sharedSoFar (e) {
+  if (e.goal?.ratio) return `${bytes(e.uploaded)} of ${bytes(target(e))} shared`
+  if (e.goal?.hours) return `${bytes(e.uploaded)} shared, stops in ${duration(timeLeft(e))}`
+  return `${bytes(e.uploaded)} shared`
 }
 
 function card (ui, e, selected, w) {
@@ -187,7 +195,9 @@ function details (ui, e, w, h) {
   const lines = [paint(FAINT, '─'.repeat(inner))]
   const label = (k, v) => `${paint(DIM, pad(k, 10))}${paint(TEXT, truncate(clean(v), inner - 10))}`
   lines.push(label('Saved in', shortPath(e.dir)))
-  lines.push(label('Sharing', `${bytes(e.uploaded)} uploaded, ${e.share ? 'keeps sharing when finished' : 'stops when finished'}`))
+  const until = !e.share ? 'stops when finished' : !e.goal ? 'keeps sharing when finished'
+    : e.goal.ratio ? `shares until ${bytes(target(e))} is uploaded` : `shares ${goalWords(e.goal)} when finished`
+  lines.push(label('Sharing', `${bytes(e.uploaded)} uploaded, ${until}`))
   const map = ui.pieces(e)
   const mapRows = Math.min(4, Math.max(0, h - 8))
   if (map && mapRows) {
@@ -371,6 +381,30 @@ function modalBox (ui, w, h) {
       row(2, 'Slow mode', bold(m.slow ? GOOD : TEXT, m.slow ? 'on ' : 'off'), `  at most ${speed(SLOW.down)} down, ${speed(SLOW.up)} up`),
       m.error ? paint(BAD, truncate(m.error, inner)) : '',
       keys([['up/down', 'move'], ['s', 'slow mode'], ['enter', 'save'], ['esc', 'cancel']])
+    ], bw, tight)
+  }
+  if (m.type === 'share') {
+    const cursor = Math.floor(ui.time * 2) % 2 ? paint(gradient(ui.theme, 0.3), '▏') : ' '
+    const row = (i, label, value) => {
+      const here = m.index === i
+      return `${here ? bold(wave(ui.theme, ui.time * 0.5), '›') : ' '} ${paint(here ? TEXT : DIM, pad(label, 8))}${value}`
+    }
+    const number = (i, field, rest) => bold(TEXT, m[field]) + (m.index === i ? cursor : '') + paint(m.index === i ? TEXT : DIM, rest)
+    const seeded = m.entry.seeded > 0 ? `, ${duration(m.entry.seeded)} so far` : ''
+    const hint = [
+      'It stops as soon as the download is done.',
+      '1x means it gives back as much as it took.',
+      `Counts the time spent sharing${seeded}.`,
+      'It shares until you press s again.'
+    ][m.index]
+    return box(ui, 'Share after it finishes', [
+      bold(TEXT, truncate(clean(m.entry.name), inner)), ...(tight ? [] : ['']),
+      row(0, 'No', paint(m.index === 0 ? TEXT : DIM, 'stop sharing')),
+      row(1, 'Until', number(1, 'ratio', 'x uploaded')),
+      row(2, 'For', number(2, 'hours', ' hours')),
+      row(3, 'Always', paint(m.index === 3 ? TEXT : DIM, 'keep sharing')),
+      m.error ? paint(BAD, truncate(m.error, inner)) : paint(DIM, truncate(hint, inner)),
+      keys([['up/down', 'move'], ['enter', 'save'], ['esc', 'cancel']])
     ], bw, tight)
   }
   if (m.type === 'why') {

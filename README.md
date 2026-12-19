@@ -66,7 +66,7 @@ The bottom line shows the keys that suit the chosen torrent. Press `?` to see th
 | `w` | Explain why a download is slow |
 | `v` | Play a video or music |
 | `f` | Choose files, and press `tab` there to change the folder |
-| `s` | Keep sharing after it finishes, on or off |
+| `s` | Choose whether it shares after it finishes, and until when |
 | `o` | Show the files in your file manager |
 | `r` | Remove from the list |
 | `u` | Undo that, for 10 seconds |
@@ -81,6 +81,28 @@ If your terminal has a light background, press `t` until you see dawn or paper, 
 made for it. torrtop starts with dawn by itself when the terminal says that its background is
 light, as some do in `COLORFGBG`. The colours you choose are kept for next time.
 
+### Sharing
+
+A torrent stops sharing as soon as it has finished. Press `s` to choose something else for
+the chosen torrent:
+
+- **No**: stop sharing when it finishes, which is the usual.
+- **Until**: share until it has uploaded a number of times what it downloaded. `1x` gives back
+  as much as it took.
+- **For**: share for a number of hours. Only the time it spends sharing counts.
+- **Always**: keep sharing until you press `s` again.
+
+To choose for every torrent you add, start with one of these:
+
+```bash
+torrtop --share-until 1x "magnet:?xt=..."   # until it has uploaded as much as it downloaded
+torrtop --share-until 24h "magnet:?xt=..."  # for 24 hours (2d is two days)
+torrtop --share "magnet:?xt=..."            # always
+```
+
+Once the goal is met, it stops sharing and says so. In the background, it stops by itself when
+everything is downloaded and every goal is met.
+
 ### In the background
 
 To close the window and keep downloading, press `q` and then `b`. Run `torrtop` again to see
@@ -93,7 +115,7 @@ torrtop --stop
 ```
 
 In the background it downloads every file of a torrent, and it stops by itself when
-everything is done. After a restart of the computer, run `torrtop` or
+everything is done, including sharing that has a goal. After a restart of the computer, run `torrtop` or
 `torrtop --background` to go on.
 
 What it did, and what went wrong, is written to `background.log` in `~/.torrtop`, with the
@@ -121,7 +143,8 @@ newest at the end. Each start adds to it. Once it is over 1 MB, the next start m
 **Privacy and safety**
 
 - Other people in a torrent can see your IP address.
-- It uploads while downloading, and stops when finished unless you press `s`.
+- It uploads while downloading, and stops when finished unless you press `s` or start it with
+  `--share` or `--share-until`.
 - It may ask your router to open a port (UPnP), so more people can connect.
 - Trackers and web addresses inside a torrent cannot point at devices on your own network.
 - On macOS and Windows, finished files are marked as downloaded, so the system checks apps

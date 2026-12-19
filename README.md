@@ -63,6 +63,8 @@ The bottom line shows the keys that suit the chosen torrent. Press `?` to see th
 | `/` | Filter the list by name (`esc` shows all again) |
 | `enter` | Show or hide details |
 | `p` or `space` | Pause or resume |
+| `n` | Start it now, without waiting for a free place |
+| `shift` + `up` / `down` | Move it up or down in line (`K` and `J` do the same) |
 | `w` | Explain why a download is slow |
 | `v` | Play a video or music |
 | `f` | Choose files, and press `tab` there to change the folder |
@@ -136,6 +138,9 @@ newest at the end. Each start adds to it. Once it is over 1 MB, the next start m
 **Downloads**
 
 - Three run at the same time. Change that with `--max`.
+- The others wait in the order of the list. Press `shift` and `up` or `down` to move one, and
+  `n` to start one now. With a filter, it moves past the ones you can see, and the hidden ones
+  stay where they are. The order is kept for next time.
 - One that gets no data for five minutes goes on looking, but lets the next in line start.
 - When one finishes, the bell rings and the window title says so. iTerm2, Ghostty, WezTerm
   and kitty also show a notification.

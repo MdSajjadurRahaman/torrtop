@@ -1,6 +1,7 @@
 import { bytes, clean, duration, matching, missing, pad, padStart, spaceProblem, speed, truncate, unfinished, width } from './format.js'
 import { goalWords, target, timeLeft } from './goal.js'
 import { effective, SLOW } from './limits.js'
+import { place } from './order.js'
 import { playable } from './player.js'
 import { fileManager, shortPath } from './system.js'
 import {
@@ -21,10 +22,10 @@ const EIGHTHS = ['', '▏', '▎', '▍', '▌', '▋', '▊', '▉']
 export const HELP = [
   ['a', 'Add a magnet link, .torrent file or web address'],
   ['paste / drop', 'Pasting a link or dropping a file adds it directly'],
-  ['up / down', 'Move through the list'],
+  ['up / down', 'Move through the list, or with shift move it in line'],
   ['/', 'Filter the list by name'],
   ['enter', 'Show or hide details'],
-  ['p, space', 'Pause or resume'],
+  ['p, space, n', 'Pause or resume, or (n) start it now without waiting'],
   ['w', 'Why is it slow? Shows the reason and what to do'],
   ['v', 'Play a video or music, also while it downloads'],
   ['f', 'Choose which files to download'],
@@ -164,8 +165,18 @@ function statusLine (ui, e, w) {
       d(sharedSoFar(e)), d(peers)], w)
     case 'done': return paint(GOOD, LABEL.done) + sep + d(bytes(e.size))
     case 'error': return paint(BAD, `${LABEL.error}: ${clean(e.error ?? 'unknown problem')}`)
+    case 'queued': return d(inLine(ui.entries, e)) + sep + d(amount)
     default: return d(LABEL[e.status]) + sep + d(amount)
   }
+}
+
+/** Where it waits: "Next in line", "2nd in line" and so on. */
+export function inLine (entries, e) {
+  const n = place(entries, e)
+  if (n < 1) return LABEL.queued
+  if (n === 1) return 'Next in line'
+  const end = n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'
+  return `${n}${end} in line`
 }
 
 // How far it is from the point where it stops sharing.
@@ -280,6 +291,7 @@ function keysFor (e) {
   const choosing = e.status === 'choosing'
   const list = [['a', 'add', 2]]
   if (e.status !== 'done' && !choosing) list.push(['p', ['paused', 'error'].includes(e.status) ? 'resume' : 'pause', finished ? 7 : 3])
+  if (['queued', 'paused'].includes(e.status)) list.push(['n', 'start now', 4])
   if (finished && e.files.some(f => f.selected && playable(f.path))) list.push(['v', 'play', 3])
   if (finished) list.push(['o', 'show', 4])
   list.push(['enter', choosing ? 'choose files' : 'details', choosing ? 3 : 5])

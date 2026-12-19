@@ -1352,3 +1352,95 @@ test('goals handed over by another command are used', async t => {
   await until(engine, () => engine.entries.length === 1)
   assert.deepEqual([engine.entries[0].share, engine.entries[0].goal], [true, { hours: 6 }])
 })
+
+// Another torrent with the same files under another name, so it has its own hash.
+function renamed (name) {
+  const p = path.join(tmp, `${name}.torrent`)
+  if (!fs.existsSync(p)) fs.writeFileSync(p, toTorrentFile({ ...seed, info: { ...seed.info, name: Buffer.from(name) }, files: undefined }))
+  return p
+}
+const working = e => ['checking', 'downloading'].includes(e.status)
+const order = engine => engine.entries.map(e => e.name)
+
+test('the line can be put in another order, and it stays after a restart', async t => {
+  const { make } = setup(t, { max: 1 })
+  const engine = make()
+  const [a, b, , d] = [
+    await engine.add(renamed('q-a'), { all: true }), await engine.add(renamed('q-b'), { all: true }),
+    await engine.add(renamed('q-c'), { all: true }), await engine.add(renamed('q-d'), { all: true })
+  ]
+  assert.ok(working(a))
+  assert.ok(engine.move(d, -2))
+  assert.ok(engine.move(b, 1))
+  assert.equal(engine.move(b, 1), false, 'already last')
+  assert.deepEqual(order(engine), ['q-a', 'q-d', 'q-c', 'q-b'])
+  await engine.pause(a)
+  assert.ok(working(d), 'the first one waiting starts')
+  assert.equal(b.status, 'queued')
+  await engine.close()
+
+  const next = make()
+  assert.deepEqual(order(next), ['q-a', 'q-d', 'q-c', 'q-b'])
+  next.start()
+  assert.deepEqual(next.entries.map(e => working(e) ? 'working' : e.status), ['paused', 'working', 'queued', 'queued'])
+})
+
+test('start now does not wait for a free place, and goes ahead of the line', async t => {
+  const { make } = setup(t, { max: 1 })
+  const engine = make()
+  const [a, b, c] = [
+    await engine.add(renamed('s-a'), { all: true }), await engine.add(renamed('s-b'), { all: true }),
+    await engine.add(renamed('s-c'), { all: true })
+  ]
+  assert.deepEqual([working(a), b.status, c.status], [true, 'queued', 'queued'])
+  assert.equal(engine.startNow(c), 'started')
+  assert.ok(working(a) && working(c))
+  assert.equal(b.status, 'queued', 'only the one that was asked for')
+  assert.deepEqual(order(engine), ['s-c', 's-a', 's-b'])
+  assert.equal(engine.startNow(c), 'running')
+
+  await engine.pause(b)
+  assert.equal(engine.startNow(b), 'started', 'a paused one goes on too')
+  assert.ok(working(b))
+  assert.deepEqual(order(engine), ['s-b', 's-c', 's-a'])
+
+  // Paused again: one more than the limit still runs, so nothing else starts.
+  await engine.pause(b)
+  assert.ok(working(a) && working(c))
+  await engine.close()
+  assert.deepEqual(order(make()), ['s-b', 's-c', 's-a'], 'the order is kept')
+})
+
+test('shift moves the chosen one in line, also while a filter hides others', async t => {
+  const { make } = setup(t, { max: 1 })
+  const engine = make()
+  for (const name of ['f-apple', 'f-x', 'f-avocado', 'f-y', 'f-almond']) await engine.add(renamed(name), { all: true })
+  const app = withApp(engine)
+  type(app, '/f-a')
+  press(app, 'return', 'down', 'down')
+  assert.deepEqual(app.shown.map(e => e.name), ['f-apple', 'f-avocado', 'f-almond'])
+  assert.equal(app.current.name, 'f-almond')
+
+  app.onKey('K', { name: 'k', shift: true })
+  assert.deepEqual(order(engine), ['f-apple', 'f-x', 'f-almond', 'f-avocado', 'f-y'], 'past the one shown above it, the hidden ones stay')
+  assert.equal(app.current.name, 'f-almond', 'still chosen')
+  app.onKey(undefined, { name: 'up', shift: true })
+  assert.deepEqual(order(engine), ['f-almond', 'f-apple', 'f-x', 'f-avocado', 'f-y'])
+  app.onKey(undefined, { name: 'up', shift: true })
+  assert.match(app.ui.toast.text, /Already first/)
+
+  type(app, '/') // typing in the filter again
+  app.onKey(undefined, { name: 'down', shift: true })
+  assert.deepEqual(order(engine), ['f-apple', 'f-almond', 'f-x', 'f-avocado', 'f-y'])
+  assert.equal(app.ui.filter, 'f-a')
+  press(app, 'escape')
+
+  app.select(engine.entries.find(e => e.name === 'f-y'))
+  app.onKey('J', { name: 'j', shift: true })
+  assert.match(app.ui.toast.text, /Already last/)
+  type(app, 'n')
+  assert.match(app.ui.toast.text, /Starting now: f-y/)
+  assert.ok(working(app.current))
+  assert.equal(app.current.name, 'f-y', 'the cursor follows it')
+  assert.deepEqual(order(engine), ['f-y', 'f-apple', 'f-almond', 'f-x', 'f-avocado'])
+})
